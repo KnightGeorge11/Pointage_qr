@@ -778,6 +778,10 @@ class ScanScreen(tk.Frame):
                 )
 
         def on_error(error):
+            if self.app.handle_api_error(error):
+                self._reset_scan_state()
+                return
+
             message = getattr(
                 error,
                 "message",
@@ -808,13 +812,20 @@ class ScanScreen(tk.Frame):
         site_id,
         current_mode,
         force_new=False,
+        client_event_id=None,
     ):
+        # Un identifiant par scan, réutilisé si l'opérateur relance le MÊME
+        # scan après une erreur réseau : le serveur dédoublonne alors (la
+        # première requête a pu arriver malgré le timeout).
+        client_event_id = client_event_id or api_client.new_client_event_id()
+
         def work():
             return api_client.record_scan(
                 employee_qr,
                 site_id,
                 current_mode,
                 force_new=force_new,
+                client_event_id=client_event_id,
             )
 
         def on_success(result):
@@ -841,27 +852,50 @@ class ScanScreen(tk.Frame):
                     ),
                 )
             else:
+                # Refus métier (HTTP 400, status 'error') : message du
+                # serveur, sinon `detail` (erreurs DRF 403/404...).
                 messagebox.showerror(
-                    "❌ Erreur",
-                    data.get(
-                        "message",
-                        "Erreur serveur",
-                    ),
+                    "❌ Scan refusé",
+                    data.get("message")
+                    or data.get("detail")
+                    or "Le serveur a refusé le scan.",
                 )
 
             self._finish_scan_cycle()
 
         def on_error(error):
+            if self.app.handle_api_error(error):
+                self._reset_scan_state()
+                return
+
             message = getattr(
                 error,
                 "message",
                 str(error),
             )
 
-            messagebox.showerror(
-                "⚠️ Erreur réseau",
-                message or "Impossible de contacter le serveur",
-            )
+            if getattr(error, "client_event_id", None):
+                # Erreur réseau : aucune file hors ligne sur le poste fixe,
+                # on propose de renvoyer le même scan (même identifiant).
+                retry = messagebox.askretrycancel(
+                    "⚠️ Erreur réseau",
+                    (message or "Impossible de contacter le serveur")
+                    + "\n\nLe scan n'a peut-être pas été enregistré. Réessayer ?",
+                )
+                if retry:
+                    self._record_scan(
+                        employee_qr,
+                        site_id,
+                        current_mode,
+                        force_new=force_new,
+                        client_event_id=error.client_event_id,
+                    )
+                    return
+            else:
+                messagebox.showerror(
+                    "⚠️ Erreur",
+                    message or "Impossible de contacter le serveur",
+                )
 
             self._finish_scan_cycle()
 

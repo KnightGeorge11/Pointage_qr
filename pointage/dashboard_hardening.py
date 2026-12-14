@@ -165,22 +165,3 @@ def dashboard(request):
     return render(request, 'pointage/dashboard.html', context)
 
 
-@login_required
-def index(request):
-    today = timezone.localtime(timezone.now()).date()
-    pointages_aujourdhui = Pointage.objects.filter(date_pointage=today)
-    total_employes = Employe.objects.filter(actif=True).count()
-    presents_aujourdhui = _presence_qs(pointages_aujourdhui).values('employe').distinct().count()
-    retards = _presence_qs(pointages_aujourdhui).filter(
-        periode__in=['matin', 'apres_midi'], retard__gt=timedelta(0)
-    )
-    pointages_recents = pointages_aujourdhui.select_related('employe', 'site').order_by('-date_creation')[:10]
-    context = {
-        'total_employes': total_employes,
-        'presents_aujourdhui': presents_aujourdhui,
-        'absents_aujourdhui': max(0, total_employes - presents_aujourdhui),
-        'retards_aujourdhui': retards.count(),
-        'pointages_recents': pointages_recents,
-        'aujourdhui': today,
-    }
-    return render(request, 'pointage/index.html', context)

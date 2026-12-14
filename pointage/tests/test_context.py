@@ -45,10 +45,10 @@ class TestBuildSiteSchedule(TestCase):
 
     def test_build_schedule_uses_global_admin_configuration(self):
         """La fenêtre système vient de la configuration administrable."""
-        ConfigurationPointage.objects.create(
+        ConfigurationPointage.objects.update_or_create(pk=1, defaults=dict(
             heure_debut_systeme=time(6, 30),
             heure_fin_systeme=time(22, 15),
-        )
+        ))
 
         schedule = build_site_schedule(self.site)
 
@@ -537,24 +537,24 @@ class TestConfigurationPointageHoraires(TestCase):
         )
 
     def test_tolerance_globale_configuree_est_utilisee_si_site_vide(self):
-        ConfigurationPointage.objects.create(
-            pk=1,
+        # La migration 0028 crée déjà la configuration unique : on la modifie.
+        ConfigurationPointage.objects.update_or_create(pk=1, defaults=dict(
             heure_debut_systeme=time(5, 0),
             heure_fin_systeme=time(23, 0),
             tolerance_minutes_defaut=45,
             seuil_depart_anticipe_minutes_defaut=20,
-        )
+        ))
         schedule = build_site_schedule(self.site)
         assert schedule.tolerance == timedelta(minutes=45)
 
     def test_configuration_globale_personnalisee_alimente_la_plage_systeme(self):
-        ConfigurationPointage.objects.create(
-            pk=1,
+        # La migration 0028 crée déjà la configuration unique : on la modifie.
+        ConfigurationPointage.objects.update_or_create(pk=1, defaults=dict(
             heure_debut_systeme=time(6, 30),
             heure_fin_systeme=time(22, 15),
             tolerance_minutes_defaut=30,
             seuil_depart_anticipe_minutes_defaut=15,
-        )
+        ))
         schedule = build_site_schedule(self.site)
         assert schedule.system_scan_min == time(6, 30)
         assert schedule.system_scan_max == time(22, 15)

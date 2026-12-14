@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet,
   ActivityIndicator, KeyboardAvoidingView, Platform,
@@ -7,7 +7,14 @@ import { useAppContext } from '../context/AppContext'
 import { colors, radius } from '../theme/colors'
 
 const LoginScreen = ({ navigation }: any) => {
-  const { login } = useAppContext()
+  const { login, apiStatus } = useAppContext()
+  const serverConfigured = Boolean(apiStatus.baseUrl)
+
+  // Premier lancement : aucune adresse serveur (plus de valeur par défaut
+  // codée en dur) → ouvrir directement l'écran Configuration.
+  useEffect(() => {
+    if (!serverConfigured) navigation.navigate('Config')
+  }, [])
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
@@ -30,6 +37,8 @@ const LoginScreen = ({ navigation }: any) => {
         setError("Identifiant ou mot de passe incorrect.")
       } else if (status === 403) {
         setError('Ce compte est désactivé.')
+      } else if (err?.isConfigError) {
+        setError(err.message)
       } else if (!err?.response) {
         setError('Impossible de joindre le serveur. Vérifiez la connexion.')
       } else {
@@ -48,6 +57,14 @@ const LoginScreen = ({ navigation }: any) => {
       <View style={styles.card}>
         <Text style={styles.title}>Pointage QR</Text>
         <Text style={styles.subtitle}>Connexion opérateur</Text>
+
+        {!serverConfigured && !error && (
+          <View style={styles.errorBox}>
+            <Text style={styles.errorText}>
+              Adresse du serveur non configurée : ouvrez « Paramètres serveur » ci-dessous.
+            </Text>
+          </View>
+        )}
 
         {error && (
           <View style={styles.errorBox}>

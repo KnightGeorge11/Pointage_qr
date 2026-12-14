@@ -39,7 +39,13 @@ function getDateLabel(d: Date): string {
   return d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
 }
 
-function toISODate(d: Date): string { return d.toISOString().split('T')[0]; }
+// Date LOCALE (AAAA-MM-JJ) : toISOString() renvoie la date UTC, donc la veille
+// entre minuit et 03:00 à Madagascar (UTC+3).
+function toISODate(d: Date): string {
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${mm}-${dd}`;
+}
 
 function isToday(d: Date): boolean {
   const today = new Date(); today.setHours(0, 0, 0, 0);

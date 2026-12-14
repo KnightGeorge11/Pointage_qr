@@ -1,14 +1,11 @@
 """Garde-fous transversaux de l'administration RH."""
 
-import io
-
 from django.contrib import admin
 from django.contrib import messages
 from django.db import transaction
-from django.http import HttpResponseForbidden, JsonResponse
+from django.http import HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
-from openpyxl import load_workbook
 from rest_framework.response import Response
 from rest_framework import status as drf_status
 
@@ -64,80 +61,6 @@ def _custom_user_add_fieldsets(self, request):
 def _custom_user_readonly_fields(self, request, obj=None): return ("is_staff",)
 
 
-def _sanitize_overtime_export(response):
-    """Ne présente comme H.Supp que les heures explicitement validées RH."""
-    if getattr(response, "status_code", 200) != 200 or "spreadsheetml" not in response.get("Content-Type", ""):
-        return response
-    try:
-        workbook = load_workbook(io.BytesIO(response.content))
-        worksheet = workbook["Résumé Pointages"] if "Résumé Pointages" in workbook.sheetnames else workbook.active
-        if worksheet.max_row < 2 or worksheet.cell(row=2, column=1).value != "Employé":
-            return response
-
-        from datetime import datetime
-        day_columns = {}
-        for col in range(2, worksheet.max_column):
-            value = worksheet.cell(row=2, column=col).value
-            if not isinstance(value, str) or "\n" not in value:
-                continue
-            try:
-                day_columns[col] = datetime.strptime(value.split("\n")[-1].strip(), "%d/%m/%Y").date()
-            except ValueError:
-                continue
-        if not day_columns:
-            return response
-
-        from .models import Employe
-        for row in range(3, worksheet.max_row + 1, 8):
-            employee_cell = worksheet.cell(row=row, column=1).value
-            if not employee_cell or not isinstance(employee_cell, str):
-                continue
-            employe = Employe.objects.filter(matricule=employee_cell.split("\n")[-1].strip()).first()
-            if not employe:
-                continue
-            total_payable = 0
-            for col, jour in day_columns.items():
-                payables = Pointage.objects.filter(
-                    employe=employe,
-                    date_pointage=jour,
-                    heures_supplementaires_autorisees=True,
-                ).exclude(heures_supplementaires__isnull=True)
-                payable_seconds = sum(
-                    pointage.heures_supplementaires.total_seconds()
-                    for pointage in payables
-                    if pointage.heures_supplementaires
-                )
-                total_payable += payable_seconds
-                if payable_seconds <= 0:
-                    cell = worksheet.cell(row=row + 6, column=col)
-                    if isinstance(cell.value, str) and cell.value.startswith("H.sup"):
-                        cell.value = "—"
-            total_cell = worksheet.cell(row=row, column=worksheet.max_column)
-            if isinstance(total_cell.value, str) and "H. Supp :" in total_cell.value:
-                lines = total_cell.value.split("\n")
-                for i, line in enumerate(lines):
-                    if line.strip() == "H. Supp :" and i + 1 < len(lines):
-                        hours = int(total_payable // 3600)
-                        minutes = int((total_payable % 3600) // 60)
-                        lines[i + 1] = f"{hours}h{minutes:02d}" if total_payable > 0 else "0h00"
-                        break
-                total_cell.value = "\n".join(lines)
-        output = io.BytesIO()
-        workbook.save(output)
-        response.content = output.getvalue()
-        return response
-    except Exception:
-        return JsonResponse({"error": "Impossible de sécuriser l'export des heures supplémentaires."}, status=500)
-
-
-def _wrap_web_export():
-    from . import views
-    original = getattr(views, "export_resume_excel", None)
-    if not original or getattr(original, "_overtime_sanitized", False): return
-    def wrapped(request, *args, **kwargs):
-        return _sanitize_overtime_export(original(request, *args, **kwargs))
-    wrapped._overtime_sanitized = True
-    views.export_resume_excel = wrapped
 
 
 def _deny_pointage_delete_web(self): return False
@@ -172,19 +95,17 @@ def _safe_request_action(self, request, pk, approve):
     if request.method != "POST":
         self.message_user(request, "Méthode HTTP non autorisée.", level=messages.ERROR)
         return redirect("../../")
-    try:
-        if approve:
-            self._appliquer_demande(demande)
-            demande.statut = "approuvee"
-        else:
-            demande.statut = "refusee"
+    # Même chemin que le bouton de la fiche et l'action groupée (verrou de
+    # ligne + revérification du statut), pour qu'aucun ne diverge.
+    if approve:
+        if self._approuver_atomiquement(request, demande):
+            self.message_user(request, f"Demande #{pk} approuvée et appliquée.", level=messages.SUCCESS)
+    else:
+        demande.statut = "refusee"
         demande.traitee_par = request.user
         demande.date_traitement = timezone.now()
         demande.save(update_fields=("statut", "traitee_par", "date_traitement"))
-        self.message_user(request, f"Demande #{pk} {'approuvée et appliquée' if approve else 'refusée'}.", level=messages.SUCCESS)
-    except Exception:
-        transaction.set_rollback(True)
-        self.message_user(request, "Le traitement a échoué. Aucune modification n'a été enregistrée.", level=messages.ERROR)
+        self.message_user(request, f"Demande #{pk} refusée.", level=messages.SUCCESS)
     return redirect("../../")
 
 def _safe_approve(self, request, pk): return _safe_request_action(self, request, pk, True)
@@ -230,12 +151,7 @@ def install():
     pointage_admin = registry.get(Pointage)
     if pointage_admin:
         _remove_unsafe_pointage_actions(pointage_admin)
-        original_export = getattr(pointage_admin.__class__, "export_excel", None)
-        if original_export and not getattr(original_export, "_overtime_sanitized", False):
-            def export_excel(self, request, queryset):
-                return _sanitize_overtime_export(original_export(self, request, queryset))
-            export_excel._overtime_sanitized = True
-            pointage_admin.__class__.export_excel = export_excel
+
 
     anomalie_admin = registry.get(AnomaliePointage)
     if anomalie_admin:
@@ -268,7 +184,6 @@ def install():
         views.PointageDeleteView.handle_no_permission = _pointage_delete_no_permission
     if hasattr(views, "PointageViewSet"):
         views.PointageViewSet.destroy = _deny_pointage_delete_api
-    _wrap_web_export()
 
 
 install()

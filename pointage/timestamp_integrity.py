@@ -11,12 +11,15 @@ supplémentaires ou analyse d'un retard.
 """
 
 import json
+import logging
 from datetime import timedelta
 from functools import wraps
 
 from django.utils import timezone
 
 from .models import AnomaliePointage
+
+logger = logging.getLogger(__name__)
 
 SUSPICIOUS_OFFSET = timedelta(minutes=15)
 
@@ -100,13 +103,12 @@ def _install_mobile_timestamp_guard():
                 return response
 
             data = result.get("data") or {}
-            employe_data = data.get("employe") or {}
-            employe_id = employe_data.get("id")
             pointage_id = data.get("pointage_id")
-            employe = None
-            if employe_id:
-                from .models import Employe
-                employe = Employe.objects.filter(pk=employe_id).first()
+            # La réponse du scan ne contient pas l'employé : on le retrouve
+            # par le pointage (auparavant l'anomalie restait sans employé).
+            from .models import Pointage
+            pointage = Pointage.objects.select_related("employe").filter(pk=pointage_id).first()
+            employe = pointage.employe if pointage else None
 
             AnomaliePointage.objects.create(
                 type=AnomaliePointage.TYPE_TRANSITION_IMPOSSIBLE,
@@ -125,11 +127,17 @@ def _install_mobile_timestamp_guard():
                     "ecart_secondes": int(delta.total_seconds()),
                     "motif": motif,
                     "source": "mobile_offline_integrity",
+                    # Signal de vérification, pas un refus de scan.
+                    "categorie": "rh",
+                    "bloquante": False,
+                    "traitement_rh_requis": True,
                 },
             )
         except Exception:
             # Le garde-fou ne doit jamais transformer un scan fonctionnel en
-            # erreur 500. Le scan reste inchangé si le signalement échoue.
+            # erreur 500. Le scan reste inchangé si le signalement échoue,
+            # mais l'échec est journalisé.
+            logger.exception("Signalement d'horodatage mobile suspect impossible")
             return response
 
         return response

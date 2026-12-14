@@ -1243,6 +1243,10 @@ function ouvrirDetail(btn) {
                 white-space:nowrap;background:${c.bg};color:${c.color};">${label}</span>`;
     }
 
+    function escHtml(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
     function scanRow(heure, label, site, statutLabel, chipCls, faIcon) {
         const vide = !heure;
         const iconBg = vide ? '#F3F4F6' : (faIcon.includes('in') ? '#DCFCE7' : '#FEE2E2');
@@ -1260,7 +1264,7 @@ function ouvrirDetail(btn) {
             <div style="font-size:12px;font-weight:600;color:var(--text-secondary);">${label}</div>
             <div style="font-size:11px;color:var(--text-muted);display:flex;align-items:center;gap:4px;white-space:nowrap;">
                 <i class="fas fa-map-marker-alt" style="font-size:9px;color:var(--text-light);"></i>
-                ${site || '—'}
+                ${escHtml(site || '—')}
             </div>
             ${chip(chipCls, statutLabel)}
         </div>`;

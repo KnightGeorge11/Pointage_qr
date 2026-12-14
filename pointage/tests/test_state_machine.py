@@ -97,6 +97,17 @@ class TestDayStateMachineFromEmpty:
         assert decision.anomaly_code == AnomalyCode.DURING_BREAK
         assert "entre deux périodes" in decision.message
     
+    def test_afternoon_entry_within_tolerance_without_morning(self, empty_day_context):
+        """Premier scan à 13:20 (ouverture 13:30, tolérance 15 min) : accepté,
+        comme il l'est quand le matin a été pointé."""
+        context = empty_day_context
+        context.current_time = time(13, 20)
+
+        decision = DayStateMachine().decide(context)
+
+        assert decision.allowed is True
+        assert decision.action == ScanActionType.AFTERNOON_ENTRY
+
     def test_outside_all_hours(self, empty_day_context):
         """Premier scan trop tard : refusé."""
         context = empty_day_context
@@ -424,8 +435,10 @@ class TestDayStateMachineEdgeCases:
             schedule=standard_site_schedule,
             site_id=1, employee_id=1
         )
-        machine.decide(ctx1)
-        # À 12:00, on peut faire une sortie matin
+        dec1 = machine.decide(ctx1)
+        # À 12:00 (fermeture incluse), un premier scan est encore une entrée matin.
+        assert dec1.allowed is True
+        assert dec1.action == ScanActionType.MORNING_ENTRY
         
         # Exactement à 13:30 : pas en pause
         ctx2 = DayContext(

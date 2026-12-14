@@ -33,6 +33,7 @@ ANOMALIES_BLOQUANTES = frozenset({
 
 ANOMALIES_RH = frozenset({
     AnomaliePointage.TYPE_DEPART_ANTICIPE,
+    AnomaliePointage.TYPE_SORTIE_MANQUANTE,
 })
 
 DEDUP_TYPES = frozenset({

@@ -16,7 +16,25 @@ from pointage.models import Employe, Site, Pointage
 class HeuresSupplementairesTestCase(TestCase):
 
     def setUp(self):
-        self.employe = Employe.objects.create(nom="T", prenom="U", matricule="HS001")
+        # Depuis la migration 0033, un employé n'a droit aux heures sup que s'il
+        # y est autorisé : sans ce drapeau, tous les calculs valent 0.
+        self.employe = Employe.objects.create(
+            nom="T", prenom="U", matricule="HS001", heures_supplementaires_autorisees=True,
+        )
+
+    def test_employe_non_autorise_n_a_jamais_d_heures_sup(self):
+        employe = Employe.objects.create(nom="N", prenom="A", matricule="HS002")
+        site = Site.objects.create(
+            nom="Site non autorise", adresse="Z",
+            heure_ouverture_matin=time(8, 0), heure_fermeture_matin=time(12, 0),
+            heure_ouverture_apres_midi=time(13, 0), heure_fermeture_apres_midi=time(16, 0),
+        )
+        p = Pointage.objects.create(
+            employe=employe, site=site, date_pointage=date.today(),
+            periode='apres_midi', type_journee='normal',
+            heure_arrivee=time(13, 0), heure_depart=time(18, 0),
+        )
+        assert p.get_heures_supplementaires() == timedelta(0)
 
     def test_site_7h_par_jour_sortie_en_retard(self):
         """Site à 7h/jour (8h-12h, 13h-16h) : ancien calcul (total-8h) aurait

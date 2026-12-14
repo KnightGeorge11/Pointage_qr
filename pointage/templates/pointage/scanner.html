@@ -752,7 +752,7 @@
                            autofocus>
                     <div class="form-group-hint">
                         <i class="fas fa-info-circle"></i>
-                        Visible sur la carte ou le QR code de l'employé
+                        Scannez le QR code du badge ou saisissez le matricule visible sur la carte
                     </div>
                 </div>
 
@@ -973,8 +973,16 @@
             return;
         }
 
-        document.getElementById('matriculeHidden').value = mat;
-        document.getElementById('qrDataInput').value = '';
+        // Une douchette USB « tape » le contenu complet du QR (EMPLOYE:matricule:token) :
+        // il part alors comme QR, avec son token. Une saisie au clavier d'un simple
+        // matricule part comme matricule (décision du 15/09/2026).
+        if (mat.toUpperCase().startsWith('EMPLOYE:')) {
+            document.getElementById('qrDataInput').value = mat;
+            document.getElementById('matriculeHidden').value = '';
+        } else {
+            document.getElementById('matriculeHidden').value = mat;
+            document.getElementById('qrDataInput').value = '';
+        }
         document.getElementById('periodeHidden').value = getSelectedPeriode();
 
         if (getSelectedPeriode() === 'garde') {

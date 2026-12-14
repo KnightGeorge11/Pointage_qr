@@ -17,6 +17,7 @@ from django.utils import timezone
 from django.shortcuts import render, get_object_or_404, redirect
 from django.core.paginator import Paginator, EmptyPage, PageNotAnInteger
 import json
+import logging
 from .models import (
     Employe, Site, Pointage, Scan, Poste, JourFerie, ConfigurationPointage,
     CustomUser, DemandeModification,
@@ -24,10 +25,13 @@ from .models import (
 )
 from .anomalies import marquer_traitee, marquer_cloturee
 from .forms import PointageForm, ConfigurationPointageForm, JourFerieForm
+from .utils import excel_safe, heures_sup_payables
 from .anomaly_correction import corriger_pointage_anomalie, snapshot_pointage
 from .views import employe_detail_view
 import uuid
 from datetime import timedelta, datetime
+
+logger = logging.getLogger(__name__)
 from collections import defaultdict
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
@@ -1028,7 +1032,7 @@ class PointageAdmin(admin.ModelAdmin):
         
         def sc(c, value='', bg=WHITE, fg=DARK, bold=False, size=9,
                halign='center', valign='center', wrap=False, border=None, italic=False):
-            c.value = value
+            c.value = excel_safe(value)
             c.font = Font(name='Arial', bold=bold, color=fg, size=size, italic=italic)
             c.fill = PatternFill('solid', start_color=bg)
             c.alignment = Alignment(horizontal=halign, vertical=valign, wrap_text=wrap)
@@ -1106,6 +1110,8 @@ class PointageAdmin(admin.ModelAdmin):
                     tot_gardes += 1
                     h_garde = nuit.heures_travaillees or timedelta()
                     tot_trav += h_garde
+                    # Une garde sur un jour férié produit aussi des heures sup.
+                    tot_sup += heures_sup_payables(nuit)
                     terminee = bool(nuit.heure_depart)
                     
                     sc(ws.cell(row=base, column=col), bg=NIGHT_MID,
@@ -1153,7 +1159,7 @@ class PointageAdmin(admin.ModelAdmin):
                     if apm:
                         h_trav += apm.heures_travaillees or timedelta()
                         h_ret += apm.retard or timedelta()
-                    h_sup = max(timedelta(), h_trav - ConfigurationPointage.get_solo().duree_journee_reference)
+                    h_sup = heures_sup_payables(matin, apm)
                     
                     tot_trav += h_trav
                     tot_retard += h_ret
@@ -1397,15 +1403,8 @@ class DemandeModificationAdmin(admin.ModelAdmin):
 
     def response_change(self, request, obj):
         if '_accepter' in request.POST and obj.statut == 'en_attente':
-            try:
-                self._appliquer_demande(obj)
-                obj.statut = 'approuvee'
-                obj.traitee_par = request.user
-                obj.date_traitement = timezone.now()
-                obj.save()
+            if self._approuver_atomiquement(request, obj):
                 self.message_user(request, f"✅ Demande #{obj.pk} approuvée et appliquée.")
-            except Exception as e:
-                self.message_user(request, f"❌ Erreur : {e}", level='error')
             return HttpResponseRedirect("../")
 
         if '_refuser' in request.POST and obj.statut == 'en_attente':
@@ -1556,16 +1555,40 @@ class DemandeModificationAdmin(admin.ModelAdmin):
 
     @admin.action(description="✅ Approuver les demandes sélectionnées")
     def approuver_demandes(self, request, queryset):
-        for demande in queryset.filter(statut='en_attente'):
-            try:
-                self._appliquer_demande(demande)
-                demande.statut = 'approuvee'
-                demande.traitee_par = request.user
-                demande.date_traitement = timezone.now()
-                demande.save()
-            except Exception as e:
-                self.message_user(request, f"❌ Erreur demande #{demande.pk} : {e}", level='error')
-        self.message_user(request, "✅ Demandes approuvées et appliquées.")
+        reussies = sum(
+            1 for demande in queryset.filter(statut='en_attente')
+            if self._approuver_atomiquement(request, demande)
+        )
+        if reussies:
+            self.message_user(request, f"✅ {reussies} demande(s) approuvée(s) et appliquée(s).")
+
+    def _approuver_atomiquement(self, request, demande):
+        """Applique la demande et la marque approuvée dans UNE transaction.
+
+        Avant, une application à moitié faite restait enregistrée si une
+        étape échouait, et la demande restait « en attente » : un second
+        clic appliquait la modification une deuxième fois.
+        """
+        try:
+            with transaction.atomic():
+                verrou = DemandeModification.objects.select_for_update().get(pk=demande.pk)
+                if verrou.statut != 'en_attente':
+                    self.message_user(request, f"Demande #{demande.pk} déjà traitée.", level='warning')
+                    return False
+                self._appliquer_demande(verrou)
+                verrou.statut = 'approuvee'
+                verrou.traitee_par = request.user
+                verrou.date_traitement = timezone.now()
+                verrou.save()
+            return True
+        except Exception:
+            logger.exception("Application de la demande %s impossible", demande.pk)
+            self.message_user(
+                request,
+                f"❌ Demande #{demande.pk} : l'application a échoué, rien n'a été modifié.",
+                level='error',
+            )
+            return False
 
     @admin.action(description="❌ Refuser les demandes sélectionnées")
     def refuser_demandes(self, request, queryset):

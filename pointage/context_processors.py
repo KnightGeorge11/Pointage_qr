@@ -23,8 +23,13 @@ def _is_rh_request(request):
 
 
 def dashboard_context(request):
-    """Fournit les données statistiques pour le dashboard Jazzmin."""
-    if not _is_rh_request(request):
+    """Fournit les données statistiques pour le dashboard Jazzmin.
+
+    Seule la page d'accueil de l'admin (templates/admin/index.html) les
+    affiche : les calculer sur chaque page de l'admin coûtait une quinzaine
+    de requêtes par page pour rien.
+    """
+    if not _is_rh_request(request) or request.path != '/admin/':
         return {}
 
     today = timezone.localtime(timezone.now()).date()

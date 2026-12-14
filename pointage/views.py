@@ -1,6 +1,7 @@
 # pointage/views.py
 
 import json
+import logging
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
@@ -12,7 +13,7 @@ from django.urls import reverse_lazy, reverse
 from django.utils import timezone
 from datetime import datetime, timedelta, time
 from django.db import transaction
-from django.db.models import Q, Count, Sum, Case, When, Value, IntegerField
+from django.db.models import Q
 from django.db.models.deletion import ProtectedError
 from django.http import JsonResponse
 from django.core.paginator import Paginator, PageNotAnInteger, EmptyPage
@@ -24,7 +25,10 @@ from rest_framework.decorators import api_view, permission_classes, action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, IsAdminUser
 from rest_framework.views import APIView
-from .models import Employe, Site, Pointage, Poste, DemandeModification, AnomaliePointage, AnomalieTraitement, PointageAudit, ConfigurationPointage
+from .models import Employe, Site, Pointage, Poste, DemandeModification, AnomaliePointage, AnomalieTraitement, PointageAudit, ConfigurationPointage, Scan
+from .utils import excel_safe, heures_sup_payables
+
+logger = logging.getLogger(__name__)
 from .serializers import (
     EmployeSerializer, SiteSerializer,
     PointageSerializer, PointageDetailSerializer,
@@ -81,139 +85,6 @@ def calculer_heures_total_journee(employe, date_courante):
 # ---------------------------
 # VUES WEB PRINCIPALES
 # ---------------------------
-
-@login_required
-def dashboard(request):
-    today = timezone.localtime(timezone.now()).date()
-
-    total_employes = Employe.objects.filter(actif=True).count()
-
-    today_pointages = Pointage.objects.filter(date_pointage=today)
-    presents_aujourdhui = today_pointages.values('employe').distinct().count()
-    retards = today_pointages.filter(
-        periode__in=['matin', 'apres_midi'], retard__gt=timedelta(0)
-    ).count()
-    gardes_en_cours = Pointage.objects.filter(
-        periode='nuit', type_journee='garde', heure_arrivee__isnull=False,
-        heure_depart__isnull=True,
-        date_pointage__gte=today - timedelta(days=1),
-        date_pointage__lte=today,
-    ).count()
-
-    pointages_recents = today_pointages.select_related('employe', 'site').order_by('-date_creation')[:10]
-    demandes_en_attente = DemandeModification.objects.filter(statut='en_attente').count()
-    anomalies_ouvertes = compter_anomalies_ouvertes()
-
-    # Centre d'alertes : on réutilise les anomalies existantes et leur gravité
-    # canonique. Aucun nouveau moteur d'anomalies n'est introduit ici.
-    gravite_par_type = AnomaliePointage.GRAVITE_PAR_TYPE
-    types_critiques = [type_anomalie for type_anomalie, gravite in gravite_par_type.items() if gravite == 'critique']
-    types_warning = [type_anomalie for type_anomalie, gravite in gravite_par_type.items() if gravite == 'warning']
-    alertes_critiques = AnomaliePointage.objects.filter(
-        statut=AnomaliePointage.STATUT_OUVERTE, type__in=types_critiques
-    ).count()
-    alertes_warning = AnomaliePointage.objects.filter(
-        statut=AnomaliePointage.STATUT_OUVERTE, type__in=types_warning
-    ).count()
-    alertes_info = max(0, anomalies_ouvertes - alertes_critiques - alertes_warning)
-
-    alertes_prioritaires = list(
-        AnomaliePointage.objects.filter(
-            statut=AnomaliePointage.STATUT_OUVERTE
-        ).select_related('employe', 'site').annotate(
-            _priorite=Case(
-                When(type__in=types_critiques, then=Value(0)),
-                When(type__in=types_warning, then=Value(1)),
-                default=Value(2),
-                output_field=IntegerField(),
-            )
-        ).order_by('_priorite', '-created_at', '-pk')[:5]
-    )
-
-    week_ago = today - timedelta(days=6)
-    daily_stats = Pointage.objects.filter(
-        date_pointage__gte=week_ago, date_pointage__lte=today
-    ).values('date_pointage').annotate(
-        presents=Count('employe', distinct=True),
-        retards=Count('id', filter=Q(periode__in=['matin', 'apres_midi'], retard__gt=timedelta(0)))
-    )
-    stats_by_date = {s['date_pointage']: s for s in daily_stats}
-
-    jours_labels, jours_presents, jours_absents, jours_retards = [], [], [], []
-    for i in range(6, -1, -1):
-        jour = today - timedelta(days=i)
-        jours_labels.append(jour.strftime('%a'))
-        s = stats_by_date.get(jour, {})
-        p = s.get('presents', 0)
-        r = s.get('retards', 0)
-        jours_presents.append(p)
-        jours_absents.append(total_employes - p)
-        jours_retards.append(r)
-
-    four_weeks_ago = today - timedelta(days=today.weekday() + 21)
-    all_weekly = Pointage.objects.filter(
-        date_pointage__gte=four_weeks_ago, date_pointage__lte=today
-    )
-
-    semaines_labels, semaines_taux_presence, semaines_taux_punctualite = [], [], []
-    for i in range(3, -1, -1):
-        start_of_week = today - timedelta(days=today.weekday() + 7*i)
-        end_of_week   = start_of_week + timedelta(days=6)
-        semaines_labels.append(f"Sem. {start_of_week.strftime('%d/%m')}")
-        semaine_qs = all_weekly.filter(date_pointage__gte=start_of_week, date_pointage__lte=end_of_week)
-        employes_semaine = semaine_qs.values('employe').distinct().count()
-        taux_presence = (employes_semaine / total_employes * 100) if total_employes else 0
-        pointages_sans_ret = semaine_qs.filter(periode__in=['matin', 'apres_midi'], retard=timedelta(0)).count()
-        total_pointages = semaine_qs.filter(periode__in=['matin', 'apres_midi']).count()
-        taux_punctualite = (pointages_sans_ret / total_pointages * 100) if total_pointages else 0
-        semaines_taux_presence.append(round(taux_presence, 1))
-        semaines_taux_punctualite.append(round(taux_punctualite, 1))
-
-    postes_qs = Poste.objects.annotate(
-        employes_count=Count('employes', filter=Q(employes__actif=True))
-    ).filter(employes_count__gt=0)
-    postes_stats = [{'nom': p.nom, 'count': p.employes_count, 'couleur': p.couleur} for p in postes_qs]
-
-    context = {
-        'total_employes':       total_employes,
-        'presents_aujourdhui':  presents_aujourdhui,
-        'absents_aujourdhui':   total_employes - presents_aujourdhui,
-        'retards_aujourdhui':   retards,
-        'gardes_en_cours':      gardes_en_cours,
-        'pointages_recents':    pointages_recents,
-        'demandes_en_attente':   demandes_en_attente,
-        'anomalies_ouvertes':    anomalies_ouvertes,
-        'alertes_critiques':    alertes_critiques,
-        'alertes_warning':      alertes_warning,
-        'alertes_info':         alertes_info,
-        'alertes_prioritaires': alertes_prioritaires,
-        'aujourdhui':           today,
-        'daily_data':    {'presents': presents_aujourdhui, 'absents': total_employes - presents_aujourdhui, 'retards': retards, 'gardes': gardes_en_cours},
-        'weekly_data':   {'labels': jours_labels, 'presents': jours_presents, 'absents': jours_absents, 'retards': jours_retards},
-        'evolution_data':{'labels': semaines_labels, 'taux_presence': semaines_taux_presence, 'taux_punctualite': semaines_taux_punctualite},
-        'postes_data':   postes_stats,
-    }
-    return render(request, 'pointage/dashboard.html', context)
-
-
-@login_required
-def index(request):
-    today = timezone.localtime(timezone.now()).date()
-    pointages_aujourdhui = Pointage.objects.filter(date_pointage=today)
-    total_employes       = Employe.objects.filter(actif=True).count()
-    presents_aujourdhui  = pointages_aujourdhui.values('employe').distinct().count()
-    retards              = pointages_aujourdhui.filter(periode__in=['matin', 'apres_midi'], retard__gt=timedelta(0))
-    pointages_recents    = Pointage.objects.filter(date_pointage=today).select_related('employe', 'site').order_by('-date_creation')[:10]
-    context = {
-        'total_employes':      total_employes,
-        'presents_aujourdhui': presents_aujourdhui,
-        'absents_aujourdhui':  total_employes - presents_aujourdhui,
-        'retards_aujourdhui':  retards.count(),
-        'pointages_recents':   pointages_recents,
-        'aujourdhui':          today,
-    }
-    return render(request, 'pointage/index.html', context)
-
 
 @login_required
 def scanner_view(request):
@@ -715,7 +586,7 @@ def site_delete_view(request, pk):
 
 class PosteListView(LoginRequiredMixin, ListView):
     model               = Poste
-    template_name       = 'pointage/postes.html'
+    template_name       = 'pointage/poste_list.html'
     context_object_name = 'postes'
 
     def get_context_data(self, **kwargs):
@@ -814,14 +685,49 @@ class PointageListView(LoginRequiredMixin, ListView):
     model               = Pointage
     template_name       = 'pointage/pointages.html'
     context_object_name = 'jours'
-    paginate_by         = 20
+    # Pagination faite sur les journées regroupées (get_context_data), pas par
+    # ListView sur les pointages bruts : celle-ci renvoyait 404 sur ?page=zz.
+    paginate_by         = None
+    jours_par_page      = 20
+
+    # Sans aucun filtre, la page chargeait TOUTE la table des pointages en
+    # mémoire (regroupement par jour fait en Python) : on se limite alors aux
+    # 31 derniers jours. Un filtre employé/poste/site garde tout l'historique.
+    JOURS_PAR_DEFAUT = 31
+
+    def _date_param(self, nom):
+        valeur = self.request.GET.get(nom)
+        try:
+            return datetime.strptime(valeur, '%Y-%m-%d').date() if valeur else None
+        except ValueError:
+            return None
+
+    def _int_param(self, nom):
+        valeur = self.request.GET.get(nom)
+        return int(valeur) if valeur and valeur.isdigit() else None
+
+    def _periode(self):
+        date_debut = self._date_param('date_debut')
+        date_fin = self._date_param('date_fin')
+        filtre_cible = any(self._int_param(nom) for nom in ('employe', 'poste', 'site'))
+        if date_debut is None and date_fin is None and not filtre_cible:
+            date_fin = timezone.localtime(timezone.now()).date()
+            date_debut = date_fin - timedelta(days=self.JOURS_PAR_DEFAUT - 1)
+        return date_debut, date_fin
 
     def get_queryset(self):
-        queryset = Pointage.objects.all().select_related('employe', 'site').prefetch_related('scans')
+        from django.db.models import Prefetch, Q
 
-        date_debut = self.request.GET.get('date_debut')
-        date_fin   = self.request.GET.get('date_fin')
-        from django.db.models import Q
+        # Scans triés et leur site chargés en une requête : l'ancien
+        # « p.scans.all().order_by(...) » annulait le prefetch (une requête
+        # par pointage, plus une par scan pour le site).
+        queryset = Pointage.objects.all().select_related('employe', 'site').prefetch_related(
+            Prefetch('scans', queryset=Scan.objects.select_related('site').order_by('timestamp'))
+        )
+
+        # Paramètres invalides (?employe=abc, ?date_debut=xx) : ignorés au
+        # lieu de provoquer une erreur 500.
+        date_debut, date_fin = self._periode()
 
         if date_debut and date_fin:
             # Un pointage de nuit chevauche la période si son début est avant la fin
@@ -852,15 +758,15 @@ class PointageListView(LoginRequiredMixin, ListView):
                 | Q(~Q(periode='nuit'), date_pointage__lte=date_fin)
             )
 
-        employe_filter = self.request.GET.get('employe')
+        employe_filter = self._int_param('employe')
         if employe_filter:
             queryset = queryset.filter(employe_id=employe_filter)
 
-        poste_filter = self.request.GET.get('poste')
+        poste_filter = self._int_param('poste')
         if poste_filter:
             queryset = queryset.filter(employe__poste_id=poste_filter)
 
-        site_filter = self.request.GET.get('site')
+        site_filter = self._int_param('site')
         if site_filter:
             queryset = queryset.filter(site_id=site_filter)
 
@@ -874,7 +780,7 @@ class PointageListView(LoginRequiredMixin, ListView):
 
     def get_context_data(self, **kwargs):
         context  = super().get_context_data(**kwargs)
-        queryset = self.get_queryset()
+        queryset = self.object_list
 
         jours_dict = {}
         for pointage in queryset:
@@ -897,7 +803,7 @@ class PointageListView(LoginRequiredMixin, ListView):
             for periode_key in ['matin', 'apres_midi', 'nuit']:
                 p = jour[periode_key]
                 if p:
-                    for scan in p.scans.all().order_by('timestamp'):
+                    for scan in p.scans.all():
                         scan_map[scan.type_scan] = {
                             'heure': timezone.localtime(scan.timestamp),
                             'site':  scan.site.nom if scan.site else '',
@@ -937,7 +843,7 @@ class PointageListView(LoginRequiredMixin, ListView):
         context['unique_employes_count'] = len(unique_employes)
         context['total_journees']        = len(jours_list)
 
-        paginator = Paginator(jours_list, self.paginate_by)
+        paginator = Paginator(jours_list, self.jours_par_page)
         page = self.request.GET.get('page')
         try:
             jours_page = paginator.page(page)
@@ -950,8 +856,11 @@ class PointageListView(LoginRequiredMixin, ListView):
         context['employes']          = Employe.objects.filter(actif=True)
         context['postes']            = Poste.objects.all()
         context['sites']             = Site.objects.all()
-        context['filter_date_debut'] = self.request.GET.get('date_debut', '')
-        context['filter_date_fin']   = self.request.GET.get('date_fin', '')
+        # Les dates réellement appliquées (y compris la période par défaut)
+        # sont affichées dans le filtre, pour que l'utilisateur la voie.
+        date_debut, date_fin = self._periode()
+        context['filter_date_debut'] = date_debut.isoformat() if date_debut else ''
+        context['filter_date_fin']   = date_fin.isoformat() if date_fin else ''
         return context
 
 
@@ -978,9 +887,11 @@ class PointageDeleteView(LoginRequiredMixin, UserPassesTestMixin, DeleteView):
         messages.error(self.request, "❌ Seul un administrateur peut supprimer un pointage.")
         return redirect('pointages')
 
-    def delete(self, request, *args, **kwargs):
-        messages.success(request, "✅ Pointage supprimé avec succès!")
-        return super().delete(request, *args, **kwargs)
+    def form_valid(self, form):
+        # Depuis Django 4, DeleteView passe par form_valid() et non plus delete().
+        response = super().form_valid(form)
+        messages.success(self.request, "✅ Pointage supprimé avec succès!")
+        return response
 
 
 # ============================================================
@@ -1207,6 +1118,9 @@ def alerte_detail_view(request, pk):
     return render(request, 'pointage/alerte_detail.html', context)
 
 
+EXPORT_MAX_JOURS = 366
+
+
 @login_required
 @staff_member_required
 def export_resume_excel(request):
@@ -1234,6 +1148,15 @@ def export_resume_excel(request):
         if not date_debut or not date_fin:
             today = timezone.localtime(timezone.now()).date()
             date_debut = date_fin = today
+
+    # Une colonne par jour : une plage de plusieurs années bloquait un worker
+    # et produisait un fichier inutilisable.
+    if date_fin < date_debut:
+        return HttpResponse("La date de fin précède la date de début.", status=400)
+    if (date_fin - date_debut).days + 1 > EXPORT_MAX_JOURS:
+        return HttpResponse(
+            f"Période trop longue : {EXPORT_MAX_JOURS} jours au maximum par export.", status=400,
+        )
 
     try:
         def work_days(d1, d2):
@@ -1310,7 +1233,7 @@ def export_resume_excel(request):
 
         def sc(c, value='', bg=WHITE, fg=DARK, bold=False, size=9,
                halign='center', valign='center', wrap=False, border=None, italic=False):
-            c.value = value
+            c.value = excel_safe(value)
             c.font  = Font(name='Arial', bold=bold, color=fg, size=size, italic=italic)
             c.fill  = PatternFill('solid', start_color=bg)
             c.alignment = Alignment(horizontal=halign, vertical=valign, wrap_text=wrap)
@@ -1388,6 +1311,8 @@ def export_resume_excel(request):
                     tot_gardes += 1
                     h_garde     = nuit.heures_travaillees or timedelta()
                     tot_trav   += h_garde
+                    # Une garde sur un jour férié produit aussi des heures sup.
+                    tot_sup    += heures_sup_payables(nuit)
                     terminee    = bool(nuit.heure_depart)
 
                     sc(ws.cell(row=base, column=col), bg=NIGHT_MID,
@@ -1435,7 +1360,7 @@ def export_resume_excel(request):
                     if apm:
                         h_trav += apm.heures_travaillees or timedelta()
                         h_ret  += apm.retard or timedelta()
-                    h_sup = max(timedelta(), h_trav - ConfigurationPointage.get_solo().duree_journee_reference)
+                    h_sup = heures_sup_payables(matin, apm)
 
                     tot_trav   += h_trav
                     tot_retard += h_ret
@@ -1504,10 +1429,9 @@ def export_resume_excel(request):
         wb.save(response)
         return response
 
-    except Exception as e:
-        return HttpResponse(f"Erreur lors de la génération du fichier : {str(e)}", status=500)
-
-    return HttpResponse("Erreur inattendue : aucun retour explicite.", status=500)
+    except Exception:
+        logger.exception("Génération de l'export Excel impossible")
+        return HttpResponse("Erreur lors de la génération du fichier. Contactez l'administrateur.", status=500)
 
 
 # ---------------------------
@@ -1676,8 +1600,10 @@ class AnomaliePointageViewSet(viewsets.ReadOnlyModelViewSet):
                     {'success': False, 'error': 'Données de correction invalides.', 'details': errors},
                     status=drf_status.HTTP_400_BAD_REQUEST,
                 )
+            # Erreur inattendue : détail dans les journaux, pas chez le client.
+            logger.exception("Correction d'anomalie %s impossible", anomalie.pk)
             return Response(
-                {'success': False, 'error': str(e)},
+                {'success': False, 'error': "La correction n'a pas pu être enregistrée."},
                 status=drf_status.HTTP_400_BAD_REQUEST,
             )
 
@@ -1828,16 +1754,19 @@ def get_statut_journee(request, employe_id):
                     statut[k]['type_journee'] = p.type_journee
                 if p.heures_travaillees:
                     statut['heures_travaillees'] = _add_heures(statut['heures_travaillees'], p.heures_travaillees)
-                if k == 'apres_midi':
-                    # Règle métier : les heures sup commencent après l'heure
-                    # de sortie après-midi officielle du site (voir
-                    # Pointage.get_heures_supplementaires) — jamais un total
-                    # journalier générique moins un seuil fixe.
-                    statut['heures_supplementaires'] = str(p.get_heures_supplementaires())
+                # Règle métier unique : Pointage.get_heures_supplementaires()
+                # (après la fermeture de l'après-midi, ou toute la durée un
+                # jour férié, garde comprise). Avant, seul l'après-midi était
+                # compté : un matin de jour férié était ignoré.
+                hs = p.get_heures_supplementaires()
+                if hs:
+                    statut['heures_supplementaires'] = _add_heures(statut['heures_supplementaires'], hs)
 
         return Response(statut)
     except Employe.DoesNotExist:
         return Response({'error': 'Employé non trouvé'}, status=drf_status.HTTP_404_NOT_FOUND)
+    except ValueError:
+        return Response({'error': 'Date invalide (format AAAA-MM-JJ).'}, status=drf_status.HTTP_400_BAD_REQUEST)
 
 
 @api_view(['GET'])

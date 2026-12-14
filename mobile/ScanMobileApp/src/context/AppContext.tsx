@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect } from 'react'
+import { Alert } from 'react-native'
 import AsyncStorage from '@react-native-async-storage/async-storage'
-import { Site, apiService, CurrentUser } from '../services/api'
+import { Site, apiService, CurrentUser, setUnauthorizedHandler } from '../services/api'
 import { DEFAULT_API_URL, STORAGE_KEYS } from '../utils/constants'
 
 export type ApiStatus = {
@@ -36,6 +37,19 @@ export const AppProvider = ({ children }: any) => {
   const [isAuthenticated, setIsAuthenticated] = useState(false)
   const [currentUser, setCurrentUser] = useState<CurrentUser | null>(null)
   const [authChecked, setAuthChecked] = useState(false)
+
+  // HTTP 401 sur un appel authentifié : api.ts a déjà purgé le jeton local ;
+  // repasser isAuthenticated à false fait basculer AppNavigator sur Login.
+  // Les scans en file hors ligne sont conservés et seront rejoués quand le
+  // même opérateur se reconnectera.
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setCurrentUser(null)
+      setIsAuthenticated(false)
+      Alert.alert('Session expirée', 'Session expirée, reconnectez-vous.')
+    })
+    return () => setUnauthorizedHandler(null)
+  }, [])
 
   useEffect(() => {
     const loadSavedData = async () => {

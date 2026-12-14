@@ -4,13 +4,19 @@ from django.contrib import admin
 from django.urls import path, include
 from django.conf import settings
 from django.conf.urls.static import static
+from django.views.generic import RedirectView
 from pointage.views_login import login_view, logout_view
 
 urlpatterns = [
     # ── Auth ──────────────────────────────────────────────────────────────
     path('login/',   login_view,  name='login'),
     path('logout/',  logout_view, name='logout'),
-    path('password-reset/', include('django.contrib.auth.urls')),
+    # La page de connexion de l'admin n'avait aucune limite de tentatives :
+    # elle renvoie vers la connexion unifiée (qui redirige le RH vers /admin/).
+    # L'ancien include('django.contrib.auth.urls') exposait aussi un second
+    # formulaire de connexion sans limite, et une réinitialisation par e-mail
+    # inutilisable (aucun serveur de messagerie configuré) : retiré.
+    path('admin/login/', RedirectView.as_view(url='/login/', query_string=True)),
 
     # ── App principale ────────────────────────────────────────────────────
     # Placée avant /admin/ pour que l'actionnaire d'anomalie Jazzmin

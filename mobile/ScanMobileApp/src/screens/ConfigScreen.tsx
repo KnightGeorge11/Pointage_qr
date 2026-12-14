@@ -17,14 +17,21 @@ const ConfigScreen = () => {
     setBaseUrlState(apiStatus.baseUrl || getCurrentServerUrl())
   }, [apiStatus])
 
+  const trimmedUrl = baseUrl.trim()
+  const isCleartext = /^http:\/\//i.test(trimmedUrl)
+
   const handleSave = async () => {
+    if (!/^https?:\/\/[^/\s]+/i.test(trimmedUrl)) {
+      Alert.alert('Adresse invalide', "Saisissez l'adresse complète du serveur, par exemple http://192.168.1.10:8000.")
+      return
+    }
     setIsSaving(true)
     try {
-      await setBaseUrl(baseUrl)
+      await setBaseUrl(trimmedUrl)
       const status = await testConnection()
       setApiStatus({
         connected: status.success,
-        baseUrl: baseUrl,
+        baseUrl: getCurrentServerUrl(),
         lastCheck: new Date(),
       })
       Alert.alert('Succès', 'Configuration enregistrée.')
@@ -43,7 +50,11 @@ const ConfigScreen = () => {
       // Teste l'URL actuellement saisie dans le champ, pas forcément
       // celle déjà enregistrée — sinon "Tester" avant "Sauvegarder"
       // testerait silencieusement l'ancienne configuration.
-      const status = await testConnection(baseUrl)
+      if (!trimmedUrl) {
+        setTestResult('Connexion échouée : adresse vide')
+        return
+      }
+      const status = await testConnection(trimmedUrl)
       setTestResultSuccess(status.success)
       setTestResult(
         status.success
@@ -103,10 +114,25 @@ const ConfigScreen = () => {
         style={styles.input}
         value={baseUrl}
         onChangeText={setBaseUrlState}
-        placeholder="http://192.168.3.101:8000"
+        placeholder="http://adresse-du-serveur:8000"
         autoCapitalize="none"
         autoCorrect={false}
+        keyboardType="url"
       />
+
+      {!trimmedUrl && (
+        <Text style={styles.infoText}>
+          Aucune adresse de serveur n'est configurée : saisissez-la puis appuyez sur « Sauvegarder ».
+        </Text>
+      )}
+      {isCleartext && (
+        <View style={styles.warningBox}>
+          <Text style={styles.warningText}>
+            ⚠ Adresse en http:// : le trafic (identifiants, jeton, pointages) circule non chiffré.
+            À réserver au réseau local de l'entreprise ; préférez https:// dès que le serveur le permet.
+          </Text>
+        </View>
+      )}
 
       <TouchableOpacity style={styles.button} onPress={handleSave} disabled={isSaving}>
         {isSaving ? <ActivityIndicator color={colors.white} /> : <Text style={styles.buttonText}>Sauvegarder</Text>}
@@ -153,6 +179,12 @@ const styles = StyleSheet.create({
     alignItems: 'center', marginTop: 15,
   },
   buttonText: { color: colors.white, fontSize: 16, fontWeight: '600' },
+  infoText: { fontSize: 13, color: colors.inkMuted, marginBottom: 6 },
+  warningBox: {
+    backgroundColor: colors.amberDim, borderRadius: radius.md, padding: 12,
+    borderWidth: 1, borderColor: colors.amber, marginBottom: 6,
+  },
+  warningText: { fontSize: 13, color: colors.amberText },
   resultText: { marginTop: 20, fontSize: 16, fontWeight: '500', textAlign: 'center' },
   userCard: {
     backgroundColor: colors.white, borderRadius: radius.md, padding: 16,

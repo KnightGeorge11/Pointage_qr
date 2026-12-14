@@ -7,11 +7,12 @@ Endpoints utilisés (préfixe /api/mobile/...) :
   GET  /api/mobile/sites/               -> liste des sites
   POST /api/mobile/scan/check-first/    -> vérifie l'état d'une garde
   POST /api/mobile/scan/record/         -> enregistre un scan
-  GET  /api/mobile/pointages/           -> historique d'un employé (employee_qr requis)
   GET  /api/mobile/pointages/today/     -> journal du jour (tous les employés)
 """
 
 import time
+import uuid
+
 import requests
 import storage
 
@@ -62,7 +63,7 @@ def login(username: str, password: str) -> dict:
         )
         data = _parse_json(resp)
         if data.get("status") != "success":
-            raise ApiError(data.get("message", "Identifiants incorrects."))
+            raise ApiError(_server_message(data, "Identifiants incorrects."), status_code=resp.status_code)
     except ApiError:
         raise
     except requests.exceptions.RequestException as e:
@@ -70,7 +71,15 @@ def login(username: str, password: str) -> dict:
 
     token = data["data"]["token"]
     user = data["data"]["user"]
-    storage.set("api_token", token)
+    # Le jeton d'abord : si le trousseau Windows (keyring) est inutilisable,
+    # on s'arrête avant d'enregistrer l'utilisateur, pour ne pas laisser un
+    # état « connecté » sans jeton. Le jeton n'est PAS révoqué côté serveur :
+    # il est unique par utilisateur, le révoquer déconnecterait aussi ses
+    # autres appareils.
+    try:
+        storage.set("api_token", token)
+    except storage.TokenStorageError as e:
+        raise ApiError(str(e)) from e
     storage.set("current_user", user)
     return user
 
@@ -85,8 +94,18 @@ def logout():
     except requests.exceptions.RequestException:
         pass
     finally:
+        clear_local_auth()
+
+
+def clear_local_auth():
+    """Purge locale du jeton et de l'utilisateur (sans appel serveur).
+    Ne lève jamais : un trousseau indisponible ne doit pas empêcher le
+    retour à l'écran de connexion."""
+    try:
         storage.remove("api_token")
-        storage.remove("current_user")
+    except storage.TokenStorageError:
+        pass
+    storage.remove("current_user")
 
 
 def _headers() -> dict:
@@ -100,9 +119,38 @@ def _url(path: str, base_url_override: str = None) -> str:
 
 
 class ApiError(Exception):
-    def __init__(self, message: str):
+    def __init__(self, message: str, status_code: int | None = None, code: str | None = None):
         super().__init__(message)
         self.message = message
+        self.status_code = status_code
+        self.code = code
+
+
+class SessionExpiredError(ApiError):
+    """HTTP 401 sur un endpoint authentifié : jeton invalide ou révoqué
+    (le jeton est unique par utilisateur — une déconnexion sur un autre
+    appareil l'invalide ici aussi). Le jeton local est déjà purgé quand
+    cette erreur est levée ; l'écran doit renvoyer vers la connexion."""
+
+    MESSAGE = "Session expirée, reconnectez-vous."
+
+    def __init__(self):
+        super().__init__(self.MESSAGE, status_code=401)
+
+
+def _server_message(data: dict, default: str) -> str:
+    """Message à afficher pour une réponse serveur : `message` (réponses
+    métier de l'API) sinon `detail` (erreurs DRF : 401, 403, 404...)."""
+    if isinstance(data, dict):
+        return data.get("message") or data.get("detail") or default
+    return default
+
+
+def _raise_if_unauthorized(resp):
+    """À appeler après chaque requête authentifiée (pas après le login)."""
+    if resp.status_code == 401:
+        clear_local_auth()
+        raise SessionExpiredError()
 
 
 def _parse_json(resp) -> dict:
@@ -178,13 +226,14 @@ def get_sites(force_refresh: bool = False) -> list:
 
     try:
         resp = requests.get(_url("/api/mobile/sites/"), headers=_headers(), timeout=TIMEOUT)
+        _raise_if_unauthorized(resp)
         data = _parse_json(resp)
         if data.get("status") == "success" and isinstance(data.get("data"), list):
             sites = data["data"]
             storage.set("cached_sites", sites)
             storage.set("cached_sites_timestamp", time.time() * 1000)
             return sites
-        raise ApiError(data.get("message", "Erreur récupération des sites"))
+        raise ApiError(_server_message(data, "Erreur récupération des sites"), status_code=resp.status_code)
     except ApiError:
         raise
     except requests.exceptions.RequestException as e:
@@ -227,9 +276,11 @@ def check_first_scan(employee_qr: str, site_id: int) -> dict:
             headers=_headers(),
             timeout=TIMEOUT,
         )
+        _raise_if_unauthorized(resp)
         data = _parse_json(resp)
         if not resp.ok:
-            raise ApiError(data.get("message", "Impossible de vérifier l'état des gardes"))
+            raise ApiError(_server_message(data, "Impossible de vérifier l'état des gardes"),
+                           status_code=resp.status_code, code=data.get("code"))
         if not data.get("data"):
             raise ApiError("Réponse API invalide")
         return data["data"]
@@ -239,26 +290,58 @@ def check_first_scan(employee_qr: str, site_id: int) -> dict:
         raise ApiError(f"Erreur réseau ({e})") from e
 
 
+def new_client_event_id() -> str:
+    """Identifiant unique d'un scan (UUID v4), envoyé au serveur pour qu'il
+    dédoublonne : le même scan renvoyé deux fois (nouvelle tentative après
+    un timeout dont la première requête était en fait arrivée) n'est
+    enregistré qu'une fois."""
+    return str(uuid.uuid4())
+
+
+# Nouvelles tentatives automatiques sur coupure/timeout réseau, avec le
+# MÊME client_event_id. Pas de file hors ligne sur le poste fixe : si toutes
+# les tentatives échouent, l'erreur remonte à l'écran (qui peut proposer de
+# réessayer, toujours avec le même identifiant).
+RECORD_SCAN_ATTEMPTS = 2
+
+
 def record_scan(employee_qr: str, site_id: int, mode: str,
-                force_new: bool = False) -> dict:
-    try:
-        resp = requests.post(
-            _url("/api/mobile/scan/record/"),
-            json={
-                "employee_qr": employee_qr,
-                "site_id":     site_id,
-                "mode":        mode,
-                "force_new":   force_new,
-            },
-            headers=_headers(),
-            timeout=TIMEOUT,
-        )
+                force_new: bool = False, client_event_id: str | None = None) -> dict:
+    """Enregistre un scan EN LIGNE. Ne transmet jamais `captured_at` :
+    l'heure de pointage est celle du serveur, pas celle du PC.
+
+    Retourne {"ok", "data", "client_event_id"}. Lève SessionExpiredError
+    sur 401 et ApiError (avec .client_event_id) sur erreur réseau."""
+    client_event_id = client_event_id or new_client_event_id()
+    payload = {
+        "employee_qr":     employee_qr,
+        "site_id":         site_id,
+        "mode":            mode,
+        "force_new":       force_new,
+        "client_event_id": client_event_id,
+    }
+    last_error = None
+    for _attempt in range(RECORD_SCAN_ATTEMPTS):
+        try:
+            resp = requests.post(
+                _url("/api/mobile/scan/record/"),
+                json=payload,
+                headers=_headers(),
+                timeout=TIMEOUT,
+            )
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
+            last_error = e
+            continue
+        except requests.exceptions.RequestException as e:
+            last_error = e
+            break
+        _raise_if_unauthorized(resp)
         data = _parse_json(resp)
-        return {"ok": resp.ok, "data": data}
-    except ApiError:
-        raise
-    except requests.exceptions.RequestException as e:
-        raise ApiError(f"Impossible de contacter le serveur ({e})") from e
+        return {"ok": resp.ok, "data": data, "client_event_id": client_event_id}
+
+    error = ApiError(f"Impossible de contacter le serveur ({last_error})")
+    error.client_event_id = client_event_id
+    raise error from last_error
 
 
 # ============================================================
@@ -280,33 +363,12 @@ def get_today_pointages(site_id: int = None, date: str = None) -> dict:
         resp = requests.get(
             _url("/api/mobile/pointages/today/"), params=params, headers=_headers(), timeout=TIMEOUT
         )
+        _raise_if_unauthorized(resp)
         data = _parse_json(resp)
         if data.get("status") == "success":
             return data
-        raise ApiError(data.get("message", "Erreur récupération des pointages du jour"))
-    except ApiError:
-        raise
-    except requests.exceptions.RequestException as e:
-        raise ApiError(f"Impossible de joindre le serveur ({e})") from e
-
-
-# ============================================================
-# Historique personnel d'un employé
-# ============================================================
-
-def get_employee_pointages(employee_qr: str, date: str = None) -> dict:
-    """Historique d'un employé. Nécessite le QR complet (matricule:token) —
-    le backend exige une preuve de possession du badge, pas juste le
-    matricule."""
-    params = {"employee_qr": employee_qr}
-    if date:
-        params["date"] = date
-    try:
-        resp = requests.get(_url("/api/mobile/pointages/"), params=params, headers=_headers(), timeout=TIMEOUT)
-        data = _parse_json(resp)
-        if data.get("status") == "success":
-            return data["data"]
-        raise ApiError(data.get("message", "Erreur pointages"))
+        raise ApiError(_server_message(data, "Erreur récupération des pointages du jour"),
+                       status_code=resp.status_code)
     except ApiError:
         raise
     except requests.exceptions.RequestException as e:

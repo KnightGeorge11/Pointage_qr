@@ -14,7 +14,7 @@ import logging
 from pathlib import Path
 
 import keyring
-from keyring.errors import KeyringError, PasswordDeleteError
+from keyring.errors import PasswordDeleteError
 
 APP_DIR = Path.home() / ".pointage_qr_desktop"
 SETTINGS_FILE = APP_DIR / "settings.json"
@@ -31,10 +31,27 @@ DEFAULTS = {
     "api_base_url": "",
     "current_user": None,
     "selected_site": None,
-    "user_matricule": None,
     "cached_sites": None,
     "cached_sites_timestamp": None,
 }
+
+
+class TokenStorageError(Exception):
+    """Le gestionnaire d'identifiants du système (keyring) est inutilisable.
+
+    Cas typique : exécutable PyInstaller sans backend keyring embarqué
+    (keyring lève alors NoKeyringError), ou Gestionnaire d'identifiants
+    Windows indisponible. Levée à la place d'une RuntimeError brute pour que
+    l'interface puisse afficher un message clair au lieu de planter.
+    """
+
+
+TOKEN_STORAGE_ERROR_MESSAGE = (
+    "Impossible d'enregistrer le jeton de connexion dans le gestionnaire "
+    "d'identifiants Windows (keyring indisponible sur ce poste).\n"
+    "Contactez le support informatique : l'exécutable doit être reconstruit "
+    "avec un backend keyring, ou le Gestionnaire d'identifiants Windows réparé."
+)
 
 
 def _ensure_dir():
@@ -92,7 +109,7 @@ def _get_token() -> str | None:
             keyring.set_password(KEYRING_SERVICE, username, legacy)
             _save_all(_load_all())
             return legacy
-    except KeyringError as exc:
+    except Exception as exc:  # noqa: BLE001 — NoKeyringError, backend absent, erreur Windows...
         logging.warning("Gestionnaire d'identifiants indisponible : %s", exc)
     return None
 
@@ -108,12 +125,12 @@ def _set_token(value: str | None):
         else:
             keyring.set_password(KEYRING_SERVICE, username, str(value).strip())
 
-        # Supprime systématiquement toute ancienne copie en clair.
-        _save_all(_load_all())
-    except KeyringError as exc:
-        raise RuntimeError(
-            "Impossible de sécuriser le jeton dans le gestionnaire d'identifiants du système."
-        ) from exc
+    except Exception as exc:  # noqa: BLE001 — NoKeyringError, backend absent, erreur Windows...
+        logging.error("Gestionnaire d'identifiants indisponible : %s", exc)
+        raise TokenStorageError(TOKEN_STORAGE_ERROR_MESSAGE) from exc
+
+    # Supprime systématiquement toute ancienne copie en clair.
+    _save_all(_load_all())
 
 
 def get(key: str):

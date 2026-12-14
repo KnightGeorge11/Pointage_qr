@@ -11,7 +11,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.utils.decorators import method_decorator
 from django.utils import timezone
 from django.contrib.auth import authenticate
-from datetime import datetime, time, timedelta
+from datetime import datetime, time
 
 from rest_framework.views import APIView
 from rest_framework.permissions import AllowAny, IsAuthenticated, IsAdminUser
@@ -19,15 +19,18 @@ from rest_framework.authentication import TokenAuthentication
 from rest_framework.authtoken.models import Token
 
 from .models import Site, Employe, Pointage
-from .services import process_scan, parse_qr_data
+from .services import process_scan, parse_qr_data, OFFLINE_MAX_AGE, OFFLINE_FUTURE_TOLERANCE
 from .mobile_throttle import MobileLoginRateThrottle
+from . import login_throttle
 
 logger = logging.getLogger(__name__)
 
 # Tolérance destinée aux appareils réellement hors ligne : les événements
 # plus anciens sont rejetés et les horloges manifestement dans le futur aussi.
-CAPTURED_AT_MAX_AGE = timedelta(days=7)
-CAPTURED_AT_MAX_FUTURE = timedelta(minutes=5)
+# Une seule source : les limites du service (la vue annonçait 7 jours alors que
+# le service refusait au-delà de 24 h).
+CAPTURED_AT_MAX_AGE = OFFLINE_MAX_AGE
+CAPTURED_AT_MAX_FUTURE = OFFLINE_FUTURE_TOLERANCE
 
 
 class MobileAuthenticatedAPIView(APIView):
@@ -87,9 +90,18 @@ class MobileLoginAPIView(APIView):
                 'message': "Nom d'utilisateur et mot de passe requis."
             }, status=400)
 
+        # Même limite par compte que le login Web : la limite DRF par adresse
+        # seule se contourne en changeant d'appareil ou d'adresse.
+        if login_throttle.est_bloque(request, username):
+            return JsonResponse({
+                'status': 'error', 'code': 'TROP_DE_TENTATIVES',
+                'message': "Trop de tentatives échouées. Réessayez dans 15 minutes.",
+            }, status=429)
+
         user = authenticate(request, username=username, password=password)
 
         if user is None:
+            login_throttle.noter_echec(request, username)
             return JsonResponse({
                 'status': 'error', 'code': 'IDENTIFIANTS_INVALIDES',
                 'message': "Nom d'utilisateur ou mot de passe incorrect."
@@ -101,6 +113,7 @@ class MobileLoginAPIView(APIView):
                 'message': "Ce compte est désactivé."
             }, status=403)
 
+        login_throttle.noter_succes(request, username)
         token, _ = Token.objects.get_or_create(user=user)
 
         return JsonResponse({
@@ -212,7 +225,7 @@ class MobileRecordScanAPIView(MobileAuthenticatedAPIView):
                 else: captured_at = timezone.localtime(captured_at)
                 server_now = timezone.localtime(timezone.now())
                 if captured_at < server_now - CAPTURED_AT_MAX_AGE:
-                    return JsonResponse({'status':'error','code':'CAPTURED_AT_TROP_ANCIEN','message':'Événement hors ligne trop ancien (maximum 7 jours).'}, status=400)
+                    return JsonResponse({'status':'error','code':'CAPTURED_AT_TROP_ANCIEN','message':'Événement hors ligne trop ancien (maximum 24 heures).'}, status=400)
                 if captured_at > server_now + CAPTURED_AT_MAX_FUTURE:
                     return JsonResponse({'status':'error','code':'CAPTURED_AT_DANS_LE_FUTUR','message':'Horodatage de capture incohérent avec l’heure du serveur.'}, status=400)
             except (ValueError, TypeError):

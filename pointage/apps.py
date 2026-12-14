@@ -6,7 +6,6 @@ class PointageConfig(AppConfig):
     name = 'pointage'
 
     def ready(self):
-        import pointage.signals  # noqa: F401 — enregistre les @receiver définis dans signals.py
         # Charge les garde-fous au démarrage : ils complètent les permissions
         # et empêchent les raccourcis métier hors des flux officiels.
         import pointage.admin_hardening  # noqa: F401
@@ -17,4 +16,3 @@ class PointageConfig(AppConfig):
         import pointage.web_integrity  # noqa: F401
         import pointage.web_scan_integrity  # noqa: F401
         import pointage.timestamp_integrity  # noqa: F401
-        import pointage.scan_mode_integrity  # noqa: F401

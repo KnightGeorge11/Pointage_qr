@@ -78,6 +78,8 @@ def _install_pointage_save_guard():
                     previous.periode != self.periode,
                     previous.heure_arrivee != self.heure_arrivee,
                     previous.heure_depart != self.heure_depart,
+                    previous.date_depart != self.date_depart,
+                    previous.type_journee != self.type_journee,
                     previous.site_id != self.site_id,
                 ])
                 if inputs_changed:

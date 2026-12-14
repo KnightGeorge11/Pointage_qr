@@ -658,10 +658,11 @@
             </form>
 
             <div class="lc-forgot">
-                <a href="{% url 'password_reset' %}">
+                {# Aucun envoi d'e-mail n'est configuré : la réinitialisation se fait par le RH. #}
+                <span>
                     <i class="fas fa-key"></i>
-                    Mot de passe oublié ?
-                </a>
+                    Mot de passe oublié ? Contactez le RH ou l'administrateur.
+                </span>
             </div>
 
         </div>

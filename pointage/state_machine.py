@@ -137,14 +137,10 @@ class DayStateMachine:
         )
 
     def _decide_from_empty(self, context: DayContext) -> ScanDecision:
-        if context.schedule.is_during_break(context.current_time):
-            return ScanDecision(
-                allowed=False,
-                message="Vous êtes actuellement entre deux périodes de travail.",
-                anomaly_code=AnomalyCode.DURING_BREAK,
-                details={'current_time': context.current_time.isoformat()}
-            )
-
+        # La pause n'est testée qu'après les fenêtres d'entrée (tolérance
+        # comprise), comme depuis MORNING_FINISHED : un employé absent le matin
+        # qui arrive à 13:20 pour 13:30 (tolérance 15 min) était refusé, alors
+        # que le même scan était accepté s'il avait pointé le matin.
         if self._entry_allowed(
             context.schedule.morning_window,
             context.current_time,
@@ -185,6 +181,14 @@ class DayStateMachine:
                         context.schedule.afternoon_window.open_time,
                     ),
                 }
+            )
+
+        if context.schedule.is_during_break(context.current_time):
+            return ScanDecision(
+                allowed=False,
+                message="Vous êtes actuellement entre deux périodes de travail.",
+                anomaly_code=AnomalyCode.DURING_BREAK,
+                details={'current_time': context.current_time.isoformat()}
             )
 
         return ScanDecision(

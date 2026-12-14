@@ -69,6 +69,8 @@ class SiteSelectionScreen(tk.Frame):
         run_async(self.app, work, on_success=self._render_sites, on_error=self._on_load_error)
 
     def _on_load_error(self, error):
+        if self.app.handle_api_error(error):
+            return
         message = getattr(error, "message", str(error))
         self.status_label.config(text=f"Erreur : {message}", fg=COLORS["error"])
 

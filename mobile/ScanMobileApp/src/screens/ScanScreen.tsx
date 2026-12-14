@@ -37,13 +37,25 @@ export default function ScanScreen() {
     try {
       const result = await apiService.recordScan(employeeQr, siteId, currentMode, options)
 
-      if (result.status === 'success') {
+      if (result.status === 'queued') {
+        // Mis en file hors ligne : PAS un succès, le serveur n'a encore rien
+        // validé (il pourra refuser au rejeu → liste « scans rejetés »).
+        Alert.alert('📥 Enregistré hors ligne', result.message || 'Enregistré hors ligne — sera envoyé au retour du réseau.')
+      } else if (result.status === 'success') {
         Alert.alert('✅ Succès', result.message || 'Pointage enregistré')
       } else {
         Alert.alert('⚠ Attention', result.message || 'Réponse inattendue')
       }
     } catch (error: any) {
-      Alert.alert('Erreur réseau', error.message || 'Impossible de contacter le serveur')
+      // Avec réponse HTTP : refus du serveur (message/detail déjà extrait
+      // par l'intercepteur axios). Sans réponse : vrai problème réseau.
+      if (error?.response) {
+        if (error.response.status !== 401) {
+          Alert.alert('❌ Scan refusé', error.message || 'Le serveur a refusé le scan')
+        }
+      } else {
+        Alert.alert('Erreur réseau', error?.message || 'Impossible de contacter le serveur')
+      }
     } finally {
       setLoading(false)
       setHint('Placez le QR code dans le cadre')
@@ -106,7 +118,21 @@ export default function ScanScreen() {
           return
         }
       } catch (err: any) {
-        Alert.alert('Erreur', err.message || "Impossible de vérifier l'état des gardes")
+        // Mode garde hors ligne : on n'enregistre PAS le scan en file. Le
+        // choix « terminer / démarrer une nouvelle garde » dépend de l'état
+        // serveur, inconnu sans réseau ; deviner (force_new=false) pourrait
+        // clôturer la mauvaise garde au rejeu. Le mode nuit exige donc le
+        // réseau, et on le dit clairement.
+        if (err?.response?.status === 401) {
+          // Session expirée : l'app revient déjà à l'écran de connexion.
+        } else if (!err?.response) {
+          Alert.alert(
+            'Réseau requis en mode Nuit',
+            "Le pointage de garde (mode Nuit) nécessite une connexion au serveur : il n'est pas enregistré hors ligne.\n\nRéessayez une fois le réseau rétabli.",
+          )
+        } else {
+          Alert.alert('Erreur', err.message || "Impossible de vérifier l'état des gardes")
+        }
         setLoading(false)
         setScanned(false)
         setHint('Placez le QR code dans le cadre')

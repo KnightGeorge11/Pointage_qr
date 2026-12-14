@@ -358,6 +358,10 @@ class Employe(models.Model):
         ]
 
 
+# Retard au-delà duquel un pointage matin/après-midi prend le statut « retard ».
+SEUIL_STATUT_RETARD = timedelta(minutes=5)
+
+
 class Pointage(models.Model):
     PERIODE_CHOICES = [
         ('matin',      'Matin'),
@@ -476,12 +480,11 @@ class Pointage(models.Model):
                 
                 self.heures_travaillees = depart - arrivee
             else:
-                maintenant = timezone.localtime(timezone.now())
-                arrivee = timezone.make_aware(
-                    datetime.combine(self.date_pointage, self.heure_arrivee),
-                    tz
-                )
-                self.heures_travaillees = maintenant - arrivee
+                # Garde encore ouverte : pas de durée tant qu'elle n'est pas
+                # clôturée. L'ancien calcul « maintenant − arrivée » était
+                # figé au moment du save, donc faux dès la seconde suivante
+                # (et énorme pour une garde oubliée).
+                self.heures_travaillees = timedelta(0)
                 
         else:
             if self.heure_arrivee and self.heure_depart:
@@ -603,7 +606,10 @@ class Pointage(models.Model):
             if not self.heure_arrivee:
                 if self.statut == 'present':
                     self.statut = 'absent'
-            elif self.retard and self.retard.total_seconds() > 300:
+            # Seuil fixe de 5 min, indépendant de Site.tolerance_minutes (qui
+            # règle la fenêtre de scan). À trancher avec le RH s'il faut les
+            # aligner — question ouverte de l'audit du 14/12/2026.
+            elif self.retard and self.retard > SEUIL_STATUT_RETARD:
                 self.statut = 'retard'
             else:
                 self.statut = 'present'
@@ -818,6 +824,7 @@ class AnomaliePointage(models.Model):
     TYPE_HORS_PLAGE_GLOBALE     = 'hors_plage_globale'
     TYPE_GARDE_MULTIPLE_NON_SUPPORTEE = 'garde_multiple_non_supportee'
     TYPE_DEPART_ANTICIPE        = 'depart_anticipe'
+    TYPE_SORTIE_MANQUANTE       = 'sortie_manquante'
 
     TYPE_CHOICES = (
         (TYPE_INVALID_QR,            'QR invalide'),
@@ -831,8 +838,11 @@ class AnomaliePointage(models.Model):
         (TYPE_MISSING_MORNING_EXIT,  'Sortie matin manquante'),
         (TYPE_TRANSITION_IMPOSSIBLE, 'Transition impossible'),
         (TYPE_INVALID_STATE,         'État invalide'),
-        (TYPE_GARDE_MULTIPLE_NON_SUPPORTEE, 'Deuxième garde le même jour non prise en charge'),
+        # Couvre plusieurs refus de garde (non planifiée, précédente non
+        # clôturée, deuxième garde du jour) : le détail est dans contexte['code_precis'].
+        (TYPE_GARDE_MULTIPLE_NON_SUPPORTEE, 'Garde refusée'),
         (TYPE_DEPART_ANTICIPE,       'Départ anticipé'),
+        (TYPE_SORTIE_MANQUANTE,      'Sortie non pointée'),
     )
 
     GRAVITE_PAR_TYPE = {
@@ -847,6 +857,7 @@ class AnomaliePointage(models.Model):
         TYPE_TRANSITION_IMPOSSIBLE: 'warning',
         TYPE_GARDE_MULTIPLE_NON_SUPPORTEE: 'warning',
         TYPE_DEPART_ANTICIPE:       'warning',
+        TYPE_SORTIE_MANQUANTE:      'warning',
         TYPE_DAY_COMPLETE:          'info',
         TYPE_DUPLICATE_SCAN:        'info',
     }

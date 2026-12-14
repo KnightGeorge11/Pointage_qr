@@ -52,6 +52,12 @@ class GardeTraversantMinuitTestCase(TestCase):
         configuration.save()
 
         jour = date(2026, 8, 12)
+        # Garde planifiée : sinon le scan est refusé avant même le contrôle
+        # de plage (GARDE_NON_AUTORISEE).
+        Pointage.objects.create(
+            employe=self.employe, site=self.site, date_pointage=jour,
+            periode='nuit', type_journee='garde', statut='absent',
+        )
         now_trop_tot = _aware(jour, 20, 59)
         from unittest.mock import patch
         with patch('pointage.services.timezone.now', return_value=now_trop_tot):
@@ -192,7 +198,7 @@ class GardeTraversantMinuitTestCase(TestCase):
                 site_id=self.site.id, mode='garde',
             )
 
-        # Interceptée par le garde-fou de mode (scan_mode_integrity.py) : la
+        # Interceptée par le contrôle du mode garde (process_scan) : la
         # garde 1 est déjà clôturée et aucune garde n'est planifiée pour ce
         # jour, donc le rappel est refusé comme non autorisé avant même
         # d'atteindre la détection de conflit interne à services.py. Le

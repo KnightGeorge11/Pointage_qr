@@ -1,5 +1,8 @@
 {
   "expo": {
+    "name": "scanmobileapp",
+    "slug": "scanmobileapp",
+    "version": "1.0.0",
     "plugins": [
       [
         "expo-camera",

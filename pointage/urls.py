@@ -1,7 +1,7 @@
 # pointage/urls.py
 from django.urls import path, include
 from django.views.generic import RedirectView
-from .dashboard_hardening import dashboard, index
+from .dashboard_hardening import dashboard
 from .views import (
     employe_create_view, employe_update_view, employe_delete_view, employe_detail_view,
     site_create_view, site_update_view, site_delete_view,
@@ -31,7 +31,8 @@ urlpatterns = [
     path('admin/pointage/anomaliepointage/<int:pk>/workflow/', admin_anomaly_workflow, name='admin_anomaly_workflow'),
     path('', RedirectView.as_view(pattern_name='dashboard', permanent=False), name='root'),
     path('dashboard/', dashboard, name='dashboard'),
-    path('index/', index, name='index'),
+    # L'ancienne page d'accueil n'a jamais eu de template : on renvoie au tableau de bord.
+    path('index/', RedirectView.as_view(pattern_name='dashboard', permanent=False), name='index'),
 
     # Les utilisateurs authentifiés peuvent consulter et proposer des CRUD RH.
     # Les vues elles-mêmes conservent la logique existante :

@@ -12,6 +12,7 @@ Lancer avec : python main.py
 
 import tkinter as tk
 from tkinter import font as tkfont
+from tkinter import messagebox
 
 import api_client
 from utils import COLORS, FONT_FAMILY
@@ -62,6 +63,7 @@ class PointageApp(tk.Tk):
             frame.grid(row=0, column=0, sticky="nsew")
 
         self.history_stack = []
+        self._session_expired_shown = False
 
         # Premier lancement (ou settings.json supprimé/vidé) : aucune URL
         # n'est configurée. On bloque ici, avant même d'afficher l'écran de
@@ -113,9 +115,43 @@ class PointageApp(tk.Tk):
         Ici on réinitialise seulement l'état applicatif et on retourne
         à l'écran de connexion."""
         self.current_user = None
+        self._leave_authenticated_screens()
         self.history_stack = []
         self.navigate("LoginScreen", push=False)
         self.history_stack = ["LoginScreen"]
+
+    def handle_session_expired(self):
+        """HTTP 401 reçu sur un appel authentifié (jeton révoqué ou
+        invalidé par une déconnexion sur un autre appareil). Le jeton local
+        a déjà été purgé par api_client ; on prévient l'opérateur une seule
+        fois et on revient à l'écran de connexion."""
+        if self._session_expired_shown:
+            return
+        self._session_expired_shown = True
+        try:
+            self.logout()
+            messagebox.showwarning("Session expirée", api_client.SessionExpiredError.MESSAGE)
+        finally:
+            self._session_expired_shown = False
+
+    def handle_api_error(self, error) -> bool:
+        """Raccourci pour les écrans : traite la session expirée et renvoie
+        True si l'erreur a été prise en charge (l'écran n'a rien à afficher)."""
+        if isinstance(error, api_client.SessionExpiredError):
+            self.handle_session_expired()
+            return True
+        return False
+
+    def _leave_authenticated_screens(self):
+        """Coupe la webcam et l'auto-refresh du journal avant de revenir au
+        login, pour qu'aucun appel ne parte plus avec un jeton purgé."""
+        scan_frame = self.frames.get("ScanScreen")
+        if scan_frame:
+            scan_frame._active = False
+            scan_frame.stop_camera()
+        history_frame = self.frames.get("HistoryScreen")
+        if history_frame:
+            history_frame._cancel_refresh()
 
     # ── État global partagé entre écrans ─────────────────────────────────
     def set_selected_site(self, site):

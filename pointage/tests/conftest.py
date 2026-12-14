@@ -5,6 +5,16 @@
 
 from datetime import time, timedelta
 import pytest
+from django.core.cache import cache
+
+
+@pytest.fixture(autouse=True)
+def _vider_le_cache():
+    """Le cache garde les compteurs de tentatives de connexion : sans remise à
+    zéro, les échecs d'un test pourraient bloquer la connexion d'un autre."""
+    cache.clear()
+    yield
+    cache.clear()
 
 from pointage.domain import (
     TimeWindow,

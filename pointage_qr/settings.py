@@ -12,9 +12,8 @@ SECRET_KEY = config('SECRET_KEY')
 # Le développement local peut toujours activer DEBUG=True dans .env.
 DEBUG = config('DEBUG', default=False, cast=bool)
 
-# Le code secret d'administration est une donnée d'installation et ne doit
-# jamais avoir de valeur de secours connue publiquement.
-ADMIN_SECRET_CODE = config('ADMIN_SECRET_CODE')
+# ADMIN_SECRET_CODE était obligatoire mais lu nulle part : retiré. Une
+# variable encore présente dans un ancien .env est simplement ignorée.
 
 # ── Hosts / réseau ───────────────────────────────────────────────────────────
 ALLOWED_HOSTS = config(
@@ -61,16 +60,27 @@ CORS_ALLOWED_ORIGINS = config(
 CORS_ALLOW_ALL_ORIGINS = DEBUG
 
 # Sécurité HTTP en production : activée uniquement quand DEBUG=False.
+#
+# HTTPS est la cible (voir NETWORK_SETUP.md). Pour un déploiement encore en
+# HTTP sur le réseau local, il faut le déclarer explicitement dans .env :
+#     SECURE_SSL_REDIRECT=False
+#     SECURE_COOKIES=False
+# plutôt que de repasser DEBUG=True (qui ouvre aussi CORS à toutes les
+# origines et affiche les erreurs détaillées).
 if not DEBUG:
     SECURE_SSL_REDIRECT = config('SECURE_SSL_REDIRECT', default=True, cast=bool)
-    SESSION_COOKIE_SECURE = True
-    CSRF_COOKIE_SECURE = True
+    _secure_cookies = config('SECURE_COOKIES', default=True, cast=bool)
+    SESSION_COOKIE_SECURE = _secure_cookies
+    CSRF_COOKIE_SECURE = _secure_cookies
     SECURE_BROWSER_XSS_FILTER = True
     SECURE_CONTENT_TYPE_NOSNIFF = True
     SECURE_REFERRER_POLICY = 'same-origin'
-    SECURE_HSTS_SECONDS = config('SECURE_HSTS_SECONDS', default=31536000, cast=int)
-    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
-    SECURE_HSTS_PRELOAD = True
+    # HSTS seulement si le site est réellement servi en HTTPS : sinon le
+    # navigateur refuserait ensuite tout accès HTTP pendant un an.
+    if SECURE_SSL_REDIRECT:
+        SECURE_HSTS_SECONDS = config('SECURE_HSTS_SECONDS', default=31536000, cast=int)
+        SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+        SECURE_HSTS_PRELOAD = True
 
 CORS_ALLOW_HEADERS = [
     'accept', 'accept-encoding', 'authorization', 'content-type',
@@ -153,6 +163,23 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
     ],
+    # Nombre de proxys de confiance devant Django (0 = accès direct à
+    # Gunicorn, 1 = derrière nginx). Sans ce réglage, DRF identifie le client
+    # par l'en-tête X-Forwarded-For fourni par le client lui-même : la limite
+    # de tentatives de connexion se contournait en le faisant varier.
+    'NUM_PROXIES': config('NUM_PROXIES', default=0, cast=int),
+}
+
+# Cache : par défaut en mémoire, donc propre à chaque worker Gunicorn. Les
+# compteurs de tentatives de connexion doivent être partagés entre workers :
+# en production, renseigner CACHE_DIR (dossier accessible en écriture).
+_cache_dir = config('CACHE_DIR', default='')
+CACHES = {
+    'default': (
+        {'BACKEND': 'django.core.cache.backends.filebased.FileBasedCache', 'LOCATION': _cache_dir}
+        if _cache_dir else
+        {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}
+    ),
 }
 
 LOGIN_URL = '/login/'

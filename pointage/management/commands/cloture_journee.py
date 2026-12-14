@@ -1,6 +1,7 @@
 from django.core.management.base import BaseCommand
+from django.utils import timezone
+
 from pointage.utils import cloture_journee
-from datetime import date
 
 
 class Command(BaseCommand):
@@ -23,7 +24,8 @@ class Command(BaseCommand):
                 self.stderr.write(self.style.ERROR(f'Format de date invalide: {date_str} (attendu: YYYY-MM-DD)'))
                 return
         else:
-            cible = date.today()
+            # Date locale (Indian/Antananarivo), pas celle du système.
+            cible = timezone.localtime(timezone.now()).date()
 
         self.stdout.write(f'Exécution de la clôture pour le {cible}...')
         resultat = cloture_journee(date=cible)

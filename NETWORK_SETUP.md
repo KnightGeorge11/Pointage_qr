@@ -91,3 +91,49 @@ a été régénérée dans le cadre de cette mise à jour. Il est recommandé de
 changer aussi le mot de passe PostgreSQL (`DB_PASSWORD`) côté base de
 données ET dans `.env`, et de ne **jamais** committer ou partager ce fichier
 (`.gitignore` l'exclut déjà correctement).
+
+## Réglages de sécurité du serveur (`.env`, mise à jour du 14/12/2026)
+
+Tous ces réglages se font dans `.env`, sans toucher au code.
+
+| Variable | Valeur par défaut | Quand la changer |
+|---|---|---|
+| `DEBUG` | `False` | Uniquement en développement. Ne jamais l'activer pour « faire marcher » le HTTP : utiliser les deux variables suivantes. |
+| `SECURE_SSL_REDIRECT` | `True` | Mettre `False` tant que le serveur est servi en **HTTP** sur le réseau local. HSTS est alors désactivé automatiquement. |
+| `SECURE_COOKIES` | `True` | Mettre `False` en HTTP : sinon le navigateur n'envoie pas le cookie de session et la connexion Web échoue en boucle. |
+| `NUM_PROXIES` | `0` | Mettre `1` si nginx (ou un autre proxy) est placé devant Gunicorn. Sert à identifier la vraie adresse du client pour limiter les tentatives de connexion. |
+| `CACHE_DIR` | vide | Chemin d'un dossier accessible en écriture (ex. `/var/cache/pointage`) dès que Gunicorn tourne avec **plusieurs workers** : les compteurs de tentatives de connexion doivent être partagés. |
+
+`ADMIN_SECRET_CODE` n'est plus lu (il n'était utilisé nulle part) : la ligne
+peut rester dans un ancien `.env`, elle est ignorée.
+
+Objectif à terme : servir le site en **HTTPS** (certificat interne ou
+nginx + certificat auto-signé déployé sur les postes), puis remettre
+`SECURE_SSL_REDIRECT=True` et `SECURE_COOKIES=True`. En HTTP, les mots de
+passe et les jetons de l'application mobile circulent en clair sur le
+réseau.
+
+### Connexion
+
+- 5 échecs sur un même compte, ou 30 depuis une même adresse, bloquent la
+  connexion (Web et mobile) pendant 15 minutes.
+- `/admin/login/` renvoie vers la page de connexion unique `/login/`.
+- « Mot de passe oublié » : aucun envoi d'e-mail n'est configuré, le
+  mot de passe est réinitialisé par le RH depuis l'administration.
+
+## Tâches planifiées (à mettre en place sur le serveur)
+
+```bash
+# Chaque soir à 23 h 30 : signale au RH les sorties non pointées du jour
+# (anomalie « Sortie non pointée ») et les gardes restées ouvertes la veille.
+30 23 * * * cd /chemin/vers/Pointage_qr && venv/bin/python manage.py cloture_journee
+```
+
+## Après la mise à jour du 14/12/2026 (une seule fois)
+
+1. `python manage.py migrate` (migrations 0034 et 0035).
+2. Contrôler les heures supplémentaires déjà enregistrées, d'abord en aperçu :
+   `python manage.py recalculer_heures_supplementaires --debut 2026-01-01`
+   puis, après vérification de la liste :
+   `python manage.py recalculer_heures_supplementaires --debut 2026-01-01 --appliquer --motif "Recalcul après correction du 14/12/2026"`.
+   Chaque correction est tracée dans le journal d'audit des pointages.

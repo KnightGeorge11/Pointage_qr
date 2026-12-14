@@ -128,8 +128,11 @@ def scanner_web_view(request):
         messages.error(request, str(exc))
         return redirect("scanner")
 
-    if periode_type != "garde":
-        employe = Employe.objects.get(matricule=mat, actif=True)
+    # QR bien formé mais matricule inconnu ou employé inactif : on ne plante
+    # plus (DoesNotExist → 500). Le flux normal ci-dessous passe par
+    # process_scan(), qui refuse le scan et trace l'anomalie « QR invalide ».
+    employe = Employe.objects.filter(matricule=mat, actif=True).first()
+    if periode_type != "garde" and employe is not None:
         now = timezone.localtime(timezone.now())
         anticipation = _detecter_sortie_anticipee(employe, site, now)
         if anticipation:

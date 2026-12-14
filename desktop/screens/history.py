@@ -195,6 +195,8 @@ class HistoryScreen(tk.Frame):
             self._fetch_data()
 
         def on_error(e):
+            if self.app.handle_api_error(e):
+                return
             self.site_combo["values"] = ["Tous les sites"]
             self.site_var.set("Tous les sites")
             self._fetch_data()
@@ -268,6 +270,8 @@ class HistoryScreen(tk.Frame):
 
     def _on_error(self, error):
         self._loading = False
+        if self.app.handle_api_error(error):
+            return
         message = getattr(error, "message", str(error))
         self._set_status(message, error=True)
 

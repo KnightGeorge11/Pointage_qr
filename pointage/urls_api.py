@@ -30,11 +30,9 @@ urlpatterns = [
     # Endpoints API supplémentaires (pour l'application web)
     path('scanner/', views.ScanAPIView.as_view(), name='api_scanner'),
     path('scan/', views.scan_api_view, name='api_scan'),
-    path('employe-qr-data/<str:matricule>/', views.employe_qr_data, name='employe_qr_data'),
-    path('statut-journee/<int:employe_id>/', views.get_statut_journee, name='statut_journee'),
-    path('prochain-scan/<int:employe_id>/', views.get_prochain_scan, name='prochain_scan'),
-    path('dashboard-stats/', views.get_dashboard_stats, name='dashboard_stats'),
-    path('charts-data/', views.get_charts_data, name='charts_data'),
+    # employe-qr-data, statut-journee, prochain-scan, dashboard-stats et
+    # charts-data sont déclarés dans pointage/urls.py (inclus en premier) :
+    # les copies d'ici n'étaient jamais atteintes.
 
     # API Mobile
     path('mobile/test/', MobileTestAPIView.as_view(), name='mobile_test'),

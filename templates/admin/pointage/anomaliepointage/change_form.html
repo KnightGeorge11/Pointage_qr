@@ -45,11 +45,13 @@
 {% block submit_buttons_bottom %}
   {% if original and original.statut == 'ouverte' %}
     <div style="margin:0 0 12px;padding:12px 14px;border-radius:7px;background:rgba(251,191,36,.08);border:1px solid rgba(251,191,36,.18);color:#fbbf24;font-size:12px;">
-      ⚠️ <strong>Ne modifiez pas les champs techniques ci-dessous.</strong> Pour agir sur cette anomalie, utilisez le bouton de traitement prévu par l'administration.
+      ⚠️ <strong>Ne modifiez pas les champs techniques ci-dessous.</strong> Pour agir sur cette anomalie, utilisez le workflow de traitement :
+      <a href="{% url 'admin_anomaly_workflow' original.pk %}" style="color:#60a5fa;font-weight:700;">🔧 Traiter l'anomalie</a>
     </div>
   {% elif original and original.statut == 'traitee' %}
     <div style="margin:0 0 12px;padding:12px 14px;border-radius:7px;background:rgba(74,222,128,.08);border:1px solid rgba(74,222,128,.18);color:#86efac;font-size:12px;">
-      ✅ La décision RH a été enregistrée. Le dossier doit maintenant être clôturé.
+      ✅ La décision RH a été enregistrée. Le dossier doit maintenant être clôturé :
+      <a href="{% url 'admin_anomaly_workflow' original.pk %}" style="color:#86efac;font-weight:700;">ouvrir le workflow</a>
     </div>
   {% endif %}
   {{ block.super }}

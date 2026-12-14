@@ -1,44 +1,75 @@
-# Pointage QR — Application Desktop (Python)
+# Pointage QR — Application Desktop (Python / Tkinter)
 
-Application de bureau qui reproduit fidèlement les fonctionnalités de
-l'application mobile `ScanMobileApp` (React Native), pour permettre le
-pointage par QR code depuis un PC équipé d'une webcam (utile pour un poste
-fixe à l'accueil d'un site, par exemple).
+Poste fixe de pointage (accueil d'un site, par exemple) : un PC Windows avec
+une webcam ou une douchette USB lit le QR code du badge de l'employé et
+l'envoie au serveur Django. Même API que l'application mobile
+`ScanMobileApp` (préfixe `/api/mobile/...`).
 
-## Fonctionnalités (identiques au mobile)
+## Fonctionnement
 
-- **Accueil** : statut de connexion à l'API (point vert/rouge), site
-  sélectionné, horloge en direct, accès rapide au scan et à l'historique.
-- **Sélection du site** : liste des sites récupérés depuis l'API Django
-  (`/api/mobile/sites/`), avec mise en cache 5 minutes comme côté mobile.
-- **Scanner** : lecture de QR code via la webcam (détecteur QR intégré
-  d'OpenCV, aucune dépendance native supplémentaire type `zbar`), bascule
-  Jour / Nuit, gestion de la logique de garde (détection d'une garde en
-  cours, choix "Terminer / Démarrer une nouvelle / Annuler").
-- **Historique** : saisie du matricule, filtres par date (Aujourd'hui /
-  Semaine / Mois / Tout) et par période (Tous / Matin / Après-midi / Nuit),
-  affichage des heures d'arrivée/départ, durée travaillée, retard.
-- **Paramètres serveur** (bonus desktop) : un petit écran accessible depuis
-  l'accueil permet de changer l'URL de l'API sans reconstruire l'exécutable
-  — utile puisque l'IP de la VM change selon le bail DHCP.
+1. **Premier lancement : URL du serveur.** Aucune adresse n'est fournie par
+   défaut. Tant qu'aucune URL n'est enregistrée, la fenêtre
+   **Paramètres serveur** s'ouvre d'office avant tout le reste ; saisissez
+   l'adresse du serveur (ex. `http://192.168.x.y:8000`, voir
+   `NETWORK_SETUP.md` à la racine). Elle reste modifiable ensuite via
+   **⚙ Paramètres serveur** (écran de connexion ou accueil), sans
+   reconstruire l'exécutable.
+2. **Connexion opérateur.** L'opérateur se connecte avec son compte
+   utilisateur habituel (`POST /api/mobile/auth/login/`). Ce compte identifie
+   la personne qui tient le poste, jamais l'employé scanné. Le mot de passe
+   n'est jamais stocké : seul le jeton renvoyé par le serveur l'est, dans le
+   **Gestionnaire d'identifiants Windows** via la bibliothèque `keyring`
+   (service `PointageQR-Desktop`). Si le trousseau est inutilisable (par
+   exemple un exécutable construit sans backend `keyring`), la connexion
+   échoue avec un message explicite au lieu de planter.
+3. **Session.** Le jeton est unique par utilisateur : se déconnecter sur un
+   autre appareil (mobile, autre poste) l'invalide ici aussi. Toute réponse
+   HTTP 401 purge le jeton local, affiche « Session expirée, reconnectez-vous »
+   et renvoie à l'écran de connexion. **Se déconnecter** (Paramètres) révoque
+   le jeton côté serveur puis le purge localement, même hors réseau.
+4. **Sélection du site** : liste `GET /api/mobile/sites/`, mise en cache
+   5 minutes.
+5. **Scanner** : webcam (détecteur QR d'OpenCV) ou douchette USB (saisie
+   clavier terminée par Entrée), bascule Jour / Nuit. En mode Nuit, l'état de
+   la garde est d'abord vérifié (`POST /api/mobile/scan/check-first/`) ; si
+   une garde est en cours : « Terminer / Démarrer une nouvelle / Annuler ».
+   Le scan est envoyé à `POST /api/mobile/scan/record/` avec
+   `employee_qr` (contenu brut du QR, `EMPLOYE:matricule:token`), `site_id`,
+   `mode`, `force_new` et un `client_event_id` (UUID v4) propre à chaque scan.
+   **Pas de `captured_at`** : l'heure de pointage est celle du serveur.
+6. **Pas de file hors ligne sur le poste fixe.** En cas de coupure ou de
+   timeout, la requête est retentée automatiquement une fois, puis
+   l'opérateur peut choisir « Réessayer ». Toutes ces tentatives réutilisent
+   le même `client_event_id`, ce qui permet au serveur de ne pas enregistrer
+   deux fois un scan dont la première requête était en fait arrivée.
+7. **Historique** : journal du jour (`GET /api/mobile/pointages/today/`,
+   filtres date et site, rafraîchi toutes les 30 s). Le bouton n'apparaît
+   que pour un compte **staff**.
 
-## Structure du projet
+Réponses du serveur affichées : `success` (succès), `warning` (pointage
+traité avec une remarque : doublon, hors plage, ...), `error` (refus,
+HTTP 400 : `message` du serveur). Pour les erreurs DRF sans `message`, le
+champ `detail` est affiché.
+
+## Arborescence
 
 ```
-pointage_qr_desktop/
-├── main.py                  # point d'entrée
-├── app.py                   # fenêtre principale + navigation entre écrans
-├── api_client.py            # client HTTP, miroir de mobile/src/services/api.ts
-├── storage.py                # stockage local persistant (équiv. AsyncStorage)
-├── utils.py                  # couleurs, helper de thread non-bloquant
+desktop/
+├── main.py                 # point d'entrée (python main.py)
+├── app.py                  # fenêtre principale, navigation, session expirée
+├── api_client.py           # client HTTP de l'API /api/mobile/...
+├── storage.py              # préférences JSON + jeton dans keyring
+├── utils.py                # couleurs, exécution non bloquante (threads)
 ├── screens/
-│   ├── home.py                # équiv. HomeScreen.tsx
-│   ├── site_selection.py      # équiv. SiteSelectionScreen.tsx
-│   ├── scan.py                 # équiv. ScanScreen.tsx
-│   ├── history.py              # équiv. HistoryScreen.tsx
-│   └── settings_dialog.py      # bonus desktop : config URL serveur
+│   ├── login.py            # connexion opérateur
+│   ├── home.py             # accueil : statut API, site, horloge
+│   ├── site_selection.py   # choix du site
+│   ├── scan.py             # scan webcam / douchette USB, choix de garde
+│   ├── history.py          # journal du jour (staff)
+│   └── settings_dialog.py  # URL serveur, test de connexion, déconnexion
 ├── requirements.txt
-└── build_exe.bat             # script de génération de l'exécutable Windows
+├── build_exe.bat           # construction de PointageQR.exe (PyInstaller)
+└── PointageQR.spec         # spécification PyInstaller
 ```
 
 ## Installation (développement)
@@ -48,53 +79,36 @@ pip install -r requirements.txt
 python main.py
 ```
 
-Au premier lancement, l'application essaiera de contacter l'API à l'adresse
-par défaut `http://pointageqr.local:8000`. Si le serveur n'est pas encore
-configuré pour être joignable via ce nom (voir `NETWORK_SETUP.md` à la racine
-du projet), ou si vous préférez utiliser l'IP directement, ouvrez
-**⚙ Paramètres serveur** depuis l'écran d'accueil pour la modifier (elle est
-ensuite mémorisée localement, pas besoin de reconstruire l'exécutable).
+## Stockage local
+
+- `~/.pointage_qr_desktop/settings.json` : URL du serveur, utilisateur
+  connecté (nom affiché, `is_staff`), site sélectionné, source de scan
+  (webcam/USB), cache des sites. **Jamais le jeton.**
+- Jeton : Gestionnaire d'identifiants Windows (`keyring`). Un ancien jeton
+  trouvé en clair dans `settings.json` est migré puis effacé du fichier.
 
 ## Construire l'exécutable Windows (.exe)
 
-> Important : un `.exe` Windows doit être construit **sur une machine
-> Windows** (PyInstaller ne fait pas de cross-compilation fiable depuis
-> Linux). Le script ci-dessous a été testé et validé dans ce projet (la
-> construction réussit et l'exécutable démarre correctement) ; il vous
-> suffit de l'exécuter sur votre PC Windows 10.
+À faire **sur Windows** (pas de compilation croisée fiable) :
 
-1. Installez Python 3.11+ sur la machine Windows (cochez "Add to PATH").
-2. Copiez le dossier `pointage_qr_desktop` sur cette machine.
-3. Double-cliquez sur `build_exe.bat` (ou exécutez-le depuis un terminal).
-4. L'exécutable final sera généré dans `dist\PointageQR.exe`.
+1. Installer Python 3.11+ (cocher « Add to PATH »).
+2. Lancer `build_exe.bat` depuis le dossier `desktop`.
+3. L'exécutable est produit dans `dist\PointageQR.exe` (fichier unique,
+   sans installation de Python sur le poste final).
 
-Le script effectue automatiquement :
+Le script exécute :
+
 ```bat
-pip install -r requirements.txt
-pyinstaller --noconfirm --onefile --windowed --name PointageQR --collect-all cv2 main.py
+python -m pip install -r requirements.txt
+python -m PyInstaller --noconfirm --onefile --windowed --name PointageQR --collect-all cv2 main.py
 ```
 
-`PointageQR.exe` est un fichier unique, autonome (aucune installation de
-Python n'est requise sur le poste final).
+Après construction, vérifiez la connexion avec l'exécutable : si elle
+affiche l'erreur « keyring indisponible », le backend Windows de `keyring`
+n'a pas été embarqué.
 
-## Notes techniques
+## Notes
 
-- **Détection QR** : utilise `cv2.QRCodeDetector()` plutôt que `pyzbar`,
-  car cela évite la dépendance native `libzbar` qui complique souvent
-  l'empaquetage Windows. Le format de QR attendu reste identique à celui
-  du serveur Django : `EMPLOYE:matricule:token`.
-- **Logique métier de scan** (mode jour/nuit, gestion garde en cours,
-  cooldown anti-double-scan de 2 secondes) reproduit exactement le
-  comportement de `ScanScreen.tsx`, jusqu'aux libellés des messages.
-- **Endpoints utilisés** (identiques au mobile) :
-  - `GET  /api/mobile/test/`
-  - `GET  /api/mobile/sites/`
-  - `POST /api/mobile/scan/check-first/`
-  - `POST /api/mobile/scan/record/`
-  - `GET  /api/mobile/pointages/?matricule=...`
-- **Stockage local** : `~/.pointage_qr_desktop/settings.json` (équivalent
-  desktop d'AsyncStorage) contient l'URL serveur, le site sélectionné, le
-  matricule mémorisé et le cache des sites.
-- Si une erreur de caméra apparaît ("Impossible d'accéder à la caméra"),
-  vérifiez qu'aucune autre application (Teams, Zoom, etc.) ne l'utilise
-  déjà, et que les pilotes webcam sont à jour.
+- Détection QR : `cv2.QRCodeDetector()` (pas de dépendance native `zbar`).
+- Caméra inaccessible : vérifier qu'aucune autre application (Teams,
+  Zoom, ...) ne l'utilise, ou basculer sur « Scanner USB ».

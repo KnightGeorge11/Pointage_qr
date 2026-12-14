@@ -20,7 +20,8 @@ from .anomalies import enregistrer_anomalie
 logger = logging.getLogger(__name__)
 
 SEUIL_DOUBLON_SECONDES = 120
-SEUIL_DEPART_ANTICIPE_MINUTES = 15
+# Le seuil de départ anticipé vient du site ou de ConfigurationPointage
+# (seuil_depart_anticipe_minutes[_defaut]) : plus de constante ici.
 OFFLINE_MAX_AGE = timedelta(hours=24)
 OFFLINE_FUTURE_TOLERANCE = timedelta(minutes=5)
 
@@ -222,22 +223,65 @@ def process_scan(matricule: str, qr_token: str, site_id: int,
                 'message': 'QR code invalide ou employé inactif.'
             }
 
-        # Une garde utilise volontairement le scan suivant pour fermer la garde.
-        # L'anti-doublon générique ne doit donc pas intercepter le flux garde.
+        # Un événement hors ligne plus ancien qu'un scan déjà enregistré ne
+        # peut pas être rejoué : la machine à états raisonne sur l'état
+        # actuel de la journée et le classerait à tort (doublon, sortie…).
+        if captured_at is not None:
+            scan_posterieur = Scan.objects.filter(
+                employe=employe,
+                timestamp__gt=now + timedelta(seconds=SEUIL_DOUBLON_SECONDES),
+            ).order_by('timestamp').first()
+            if scan_posterieur:
+                message = (
+                    "Scan hors ligne antérieur à un scan déjà enregistré : il doit "
+                    "être vérifié et saisi par le RH."
+                )
+                enregistrer_anomalie(
+                    AnomaliePointage.TYPE_TRANSITION_IMPOSSIBLE,
+                    message=message, employe=employe, site=site, date_pointage=now.date(),
+                    contexte={
+                        'code_precis': 'SCAN_HORS_ORDRE',
+                        'captured_at': now.isoformat(),
+                        'scan_posterieur_id': scan_posterieur.id,
+                        'mode': mode,
+                    },
+                )
+                return {'status': 'warning', 'code': 'SCAN_HORS_ORDRE', 'message': message}
+
         if mode == 'garde':
+            # Le mode garde permet de dépasser la plage globale : il n'est
+            # accepté que si une garde est ouverte ou planifiée (anciennement
+            # dans scan_mode_integrity.py, qui remplaçait process_scan au
+            # démarrage). Placé après le contrôle « inactif » : un employé
+            # inactif reçoit le même message qu'un QR inconnu.
+            if not _garde_autorisee(employe, now.date()):
+                message = (
+                    "Mode garde refusé : aucune garde planifiée ou garde en cours "
+                    "n'est associée à cet employé pour la date du scan."
+                )
+                enregistrer_anomalie(
+                    AnomaliePointage.TYPE_GARDE_MULTIPLE_NON_SUPPORTEE,
+                    message=message, employe=employe, site=site, date_pointage=now.date(),
+                    contexte={'code_precis': 'GARDE_NON_AUTORISEE'},
+                )
+                return {'status': 'warning', 'code': 'GARDE_NON_AUTORISEE', 'message': message}
+
             return _process_garde(
                 employe, site, now,
                 force_new=force_new_garde,
                 client_event_id=client_event_id,
             )
 
+        # Fenêtre centrée sur l'heure du scan : un scan hors ligne rejoué ne
+        # doit pas être comparé à des scans postérieurs.
         dernier_scan = Scan.objects.filter(
             employe=employe,
-            timestamp__gte=now - timedelta(seconds=SEUIL_DOUBLON_SECONDES)
+            timestamp__gte=now - timedelta(seconds=SEUIL_DOUBLON_SECONDES),
+            timestamp__lte=now + timedelta(seconds=SEUIL_DOUBLON_SECONDES),
         ).order_by('-timestamp').first()
 
         if dernier_scan:
-            elapsed = (now - dernier_scan.timestamp).total_seconds()
+            elapsed = abs((now - dernier_scan.timestamp).total_seconds())
             restant = max(1, int(SEUIL_DOUBLON_SECONDES - elapsed))
             message = f"QR déjà scanné. Réessayez dans {restant} seconde(s)."
             enregistrer_anomalie(
@@ -254,6 +298,35 @@ def process_scan(matricule: str, qr_token: str, site_id: int,
         return _process_normal(employe, site, now, client_event_id=client_event_id)
 
 
+def _garde_autorisee(employe, date_scan) -> bool:
+    """Une garde ouverte à clôturer, ou une garde planifiée ce jour-là."""
+    if Pointage.objects.filter(
+        employe=employe, periode='nuit', type_journee='garde',
+        heure_arrivee__isnull=False, heure_depart__isnull=True,
+    ).exists():
+        return True
+    dates = {date_scan, timezone.localtime(timezone.now()).date()}
+    return Pointage.objects.filter(
+        employe=employe, date_pointage__in=dates, periode='nuit', type_journee='garde',
+        heure_arrivee__isnull=True, heure_depart__isnull=True,
+    ).exists()
+
+
+def _garde_cloturable(garde, now) -> bool:
+    """La clôture respecte les contraintes 0022 : durée strictement < 24 h.
+
+    - même jour : départ après l'arrivée ;
+    - lendemain : départ avant l'heure d'arrivée.
+    Au-delà, la garde a été oubliée : la fermer avec l'heure du jour violerait
+    la contrainte de base (erreur 500) et compterait une durée fausse.
+    """
+    if now.date() == garde.date_pointage:
+        return now.time() > garde.heure_arrivee
+    if now.date() == garde.date_pointage + timedelta(days=1):
+        return now.time() < garde.heure_arrivee
+    return False
+
+
 def _process_garde(employe, site, now, force_new=False, client_event_id=None):
     date_courante = now.date()
     heure = now.time()
@@ -266,7 +339,54 @@ def _process_garde(employe, site, now, force_new=False, client_event_id=None):
         if heure_fin_garde < heure_debut_garde
         else heure_debut_garde <= heure <= heure_fin_garde
     )
-    if not plage_garde_ok:
+
+    garde_en_cours = Pointage.objects.select_for_update().filter(
+        employe=employe,
+        periode='nuit',
+        type_journee='garde',
+        heure_arrivee__isnull=False,
+        heure_depart__isnull=True
+    ).order_by('-date_pointage', '-date_creation').first()
+
+    if garde_en_cours:
+        debut_garde = timezone.make_aware(
+            datetime.combine(garde_en_cours.date_pointage, garde_en_cours.heure_arrivee),
+            timezone.get_current_timezone(),
+        )
+        if timedelta(0) <= now - debut_garde < timedelta(seconds=SEUIL_DOUBLON_SECONDES):
+            # Double scan au début de garde : sans ce contrôle, la garde était
+            # fermée après quelques secondes et la nuit entière perdue.
+            message = (
+                "Début de garde déjà enregistré il y a moins de "
+                f"{SEUIL_DOUBLON_SECONDES // 60} minutes. Scan ignoré."
+            )
+            enregistrer_anomalie(
+                AnomaliePointage.TYPE_DUPLICATE_SCAN,
+                message=message, employe=employe, site=site, date_pointage=date_courante,
+                contexte={'pointage_garde_id': garde_en_cours.id, 'periode': 'nuit'},
+            )
+            return {'status': 'warning', 'code': 'DOUBLON', 'message': message}
+
+        if not _garde_cloturable(garde_en_cours, now):
+            message = (
+                f"La garde du {garde_en_cours.date_pointage.strftime('%d/%m/%Y')} n'a jamais été "
+                "clôturée. Elle doit être corrigée par le RH avant tout nouveau scan de garde."
+            )
+            enregistrer_anomalie(
+                AnomaliePointage.TYPE_GARDE_MULTIPLE_NON_SUPPORTEE,
+                message=message, employe=employe, site=site, date_pointage=date_courante,
+                contexte={
+                    'code_precis': 'GARDE_PRECEDENTE_NON_CLOTUREE',
+                    'pointage_garde_ouverte_id': garde_en_cours.id,
+                },
+            )
+            return {'status': 'warning', 'code': 'GARDE_PRECEDENTE_NON_CLOTUREE', 'message': message}
+
+    # La plage ne s'applique qu'au DÉBUT d'une garde. Une sortie un peu après
+    # la fin de plage (06:30 pour 20:00–06:00) était refusée : la garde
+    # restait ouverte et faisait planter le scan du soir suivant. Elle est
+    # désormais enregistrée et signalée au RH.
+    if not plage_garde_ok and not garde_en_cours:
         message = (
             f"Scan de garde hors plage autorisée "
             f"({heure_debut_garde.strftime('%H:%M')}–{heure_fin_garde.strftime('%H:%M')})."
@@ -290,14 +410,6 @@ def _process_garde(employe, site, now, force_new=False, client_event_id=None):
             'message': message,
         }
 
-    garde_en_cours = Pointage.objects.select_for_update().filter(
-        employe=employe,
-        periode='nuit',
-        type_journee='garde',
-        heure_arrivee__isnull=False,
-        heure_depart__isnull=True
-    ).order_by('-date_pointage', '-date_creation').first()
-
     if garde_en_cours and garde_en_cours.date_pointage != date_courante and force_new:
         message = (
             "Une garde précédente est encore ouverte. Impossible de créer une "
@@ -310,7 +422,10 @@ def _process_garde(employe, site, now, force_new=False, client_event_id=None):
             employe=employe,
             site=site,
             date_pointage=date_courante,
-            contexte={'pointage_garde_ouverte_id': garde_en_cours.id},
+            contexte={
+                'code_precis': 'GARDE_PRECEDENTE_NON_CLOTUREE',
+                'pointage_garde_ouverte_id': garde_en_cours.id,
+            },
         )
         return {
             'status': 'warning',
@@ -318,13 +433,31 @@ def _process_garde(employe, site, now, force_new=False, client_event_id=None):
             'message': message,
         }
 
-    if garde_en_cours and force_new and garde_en_cours.date_pointage == date_courante:
-        force_new = False
-
     if garde_en_cours:
         garde_en_cours.heure_depart = heure
         garde_en_cours.date_depart = date_courante
         garde_en_cours.save()
+        if not plage_garde_ok:
+            enregistrer_anomalie(
+                AnomaliePointage.TYPE_OUTSIDE_HOURS,
+                message=(
+                    f"Fin de garde enregistrée hors plage "
+                    f"({heure_debut_garde.strftime('%H:%M')}–{heure_fin_garde.strftime('%H:%M')}) "
+                    f"à {heure.strftime('%H:%M')} : à vérifier."
+                ),
+                employe=employe, site=site, date_pointage=garde_en_cours.date_pointage,
+                pointage=garde_en_cours,
+                contexte={
+                    'code_precis': 'FIN_GARDE_HORS_PLAGE',
+                    'periode': 'nuit',
+                    'heure_scan': heure.strftime('%H:%M:%S'),
+                    # Le scan a été accepté : c'est une vérification RH,
+                    # pas un refus.
+                    'categorie': 'rh',
+                    'bloquante': False,
+                    'traitement_rh_requis': True,
+                },
+            )
         scan = Scan.objects.create(
             employe=employe, site=site,
             timestamp=now, type_scan='fin_garde',

@@ -122,7 +122,11 @@ class FiltrePosteHistoriqueTestCase(TestCase):
         assert len(jours) == 2
         assert all(j['site'].id == self.site2.id for j in jours)
 
-        response2 = self.client.get(reverse('pointages'))
+        # Sans aucun filtre, la liste se limite aux 31 derniers jours (audit du
+        # 14/12/2026) : on donne donc la période explicitement.
+        response2 = self.client.get(reverse('pointages'), {
+            'date_debut': '2026-08-01', 'date_fin': '2026-08-31',
+        })
         assert len(self._jours(response2)) == 3
 
     # Le select "Poste" doit rejoindre le formulaire de filtre existant
