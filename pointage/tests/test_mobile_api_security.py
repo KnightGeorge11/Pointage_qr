@@ -216,6 +216,16 @@ class HistoriqueParEmployeTestCase(TestCase):
         assert data['status'] == 'success'
         assert len(data['data']['pointages']) == 1
 
+    # CAS 1 bis : même lecture en POST, QR dans le corps et non dans l'URL
+    def test_cas1bis_historique_en_post_sans_qr_dans_l_url(self):
+        qr = f'EMPLOYE:{self.employe_a.matricule}:{self.employe_a.qr_code_token}'
+        response = self.client.post('/api/mobile/pointages/', {'employee_qr': qr}, format='json')
+        assert response.status_code == 200
+        assert len(response.json()['data']['pointages']) == 1
+        qr_b_faux = f'EMPLOYE:{self.employe_b.matricule}:{self.employe_a.qr_code_token}'
+        response = self.client.post('/api/mobile/pointages/', {'employee_qr': qr_b_faux}, format='json')
+        assert response.status_code == 404
+
     # CAS 2 : token scanner valide + matricule seul d'un AUTRE employé -> refusé
     # (l'ancien mode "matricule seul" est purement et simplement retiré)
     def test_cas2_matricule_seul_dun_autre_employe_est_refuse(self):

@@ -1,6 +1,5 @@
 # pointage/views.py
 
-import json
 import logging
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
@@ -361,7 +360,7 @@ def employe_detail_view(request, pk):
             'retard': total_retard,
             'taux_presence_semaine': presence_semaine,
             'taux_presence_mois': presence_mois,
-            'graphique_semaines': json.dumps(semaines_graphique),
+            'graphique_semaines': semaines_graphique,
         },
     }
     template_name = getattr(request, '_employe_detail_template', 'pointage/employe_detail.html')

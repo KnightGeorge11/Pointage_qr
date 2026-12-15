@@ -457,3 +457,19 @@ class ApprobationDemandeTests(TestCase):
         self.employe.refresh_from_db()
         self.assertEqual(demande.statut, "approuvee")
         self.assertEqual(self.employe.nom, "Après")
+
+class FiltreToJsTests(TestCase):
+    """Les données des graphiques passaient par « |safe » sur des listes Python."""
+
+    def test_tojs_produit_du_json_sans_balise_fermante(self):
+        from pointage.templatetags.pointage_filters import tojs
+        rendu = tojs(["Lun", "</script><script>alert(1)</script>", 3])
+        self.assertNotIn("</script>", rendu)
+        self.assertTrue(rendu.startswith('["Lun", "\\u003C/script'))
+
+    def test_tableau_de_bord_rend_les_graphiques_en_json(self):
+        self.client.force_login(CustomUser.objects.create_user(username="rh_js", password="x", role="admin"))
+        contenu = self.client.get(reverse("dashboard")).content.decode()
+        # Les jours de la semaine arrivent maintenant en JSON (guillemets doubles).
+        self.assertIn('labels: ["', contenu)
+        self.assertNotIn("labels: ['Lun'", contenu)

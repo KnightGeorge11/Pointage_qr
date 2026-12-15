@@ -185,7 +185,7 @@
 </div>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
-    const semaines = {{ stats.graphique_semaines|safe }};
+    const semaines = {{ stats.graphique_semaines|tojs }};
     if (!Array.isArray(semaines) || !semaines.length || typeof Chart === 'undefined') {
         return;
     }

@@ -1,5 +1,5 @@
 {% extends 'pointage/base.html' %}
-{% load static %}
+{% load static pointage_filters %}
 
 {% block title %}Dashboard — Pointage QR{% endblock %}
 {% block page_title %}Tableau de bord{% endblock %}
@@ -1173,11 +1173,11 @@ document.addEventListener('DOMContentLoaded', function () {
     new Chart(document.getElementById('weeklyChart'), {
         type: 'bar',
         data: {
-            labels: {{ weekly_data.labels|safe }},
+            labels: {{ weekly_data.labels|tojs }},
             datasets: [
                 {
                     label: 'Présents',
-                    data: {{ weekly_data.presents|safe }},
+                    data: {{ weekly_data.presents|tojs }},
                     backgroundColor: colors.blue,
                     borderRadius: 4,
                     borderSkipped: false,
@@ -1185,7 +1185,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 },
                 {
                     label: 'Absents',
-                    data: {{ weekly_data.absents|safe }},
+                    data: {{ weekly_data.absents|tojs }},
                     backgroundColor: colors.red,
                     borderRadius: 4,
                     borderSkipped: false,
@@ -1193,7 +1193,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 },
                 {
                     label: 'Retards',
-                    data: {{ weekly_data.retards|safe }},
+                    data: {{ weekly_data.retards|tojs }},
                     backgroundColor: colors.amber,
                     borderRadius: 4,
                     borderSkipped: false,
@@ -1224,11 +1224,11 @@ document.addEventListener('DOMContentLoaded', function () {
     new Chart(document.getElementById('weekEvolutionChart'), {
         type: 'line',
         data: {
-            labels: {{ evolution_data.labels|safe }},
+            labels: {{ evolution_data.labels|tojs }},
             datasets: [
                 {
                     label: 'Taux de présence',
-                    data: {{ evolution_data.taux_presence|safe }},
+                    data: {{ evolution_data.taux_presence|tojs }},
                     borderColor: colors.ink,
                     backgroundColor: colors.inkDim,
                     borderWidth: 2.5,
@@ -1242,7 +1242,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 },
                 {
                     label: 'Taux de ponctualité',
-                    data: {{ evolution_data.taux_punctualite|safe }},
+                    data: {{ evolution_data.taux_punctualite|tojs }},
                     borderColor: colors.blue,
                     backgroundColor: colors.blueDim,
                     borderWidth: 2.5,

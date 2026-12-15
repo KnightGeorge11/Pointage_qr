@@ -411,10 +411,21 @@ class MobileCurrentPeriodAPIView(MobileAuthenticatedAPIView):
 @method_decorator(csrf_exempt, name='dispatch')
 class MobilePointagesAPIView(MobileAuthenticatedAPIView):
 
-    def get(self, request):
-        raw_qr = request.GET.get('employee_qr', '').strip()
-        date_str = request.GET.get('date')
+    # Le QR complet (matricule + jeton secret du badge) ne doit pas voyager
+    # dans l'URL : elle est écrite dans les journaux de nginx, de Gunicorn et
+    # des proxys. POST avec le QR dans le corps est la forme recommandée ;
+    # GET reste accepté pour ne casser aucun client existant (déconseillé).
+    def post(self, request):
+        try:
+            data = json.loads(request.body or b'{}')
+        except (json.JSONDecodeError, TypeError):
+            data = request.POST
+        return self._repondre((data.get('employee_qr') or '').strip(), data.get('date'))
 
+    def get(self, request):
+        return self._repondre(request.GET.get('employee_qr', '').strip(), request.GET.get('date'))
+
+    def _repondre(self, raw_qr, date_str):
         if not raw_qr:
             return JsonResponse({'status': 'error', 'message': 'employee_qr requis'}, status=400)
 

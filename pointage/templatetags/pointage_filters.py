@@ -1,5 +1,9 @@
-from django import template
 import datetime
+import json
+
+from django import template
+from django.core.serializers.json import DjangoJSONEncoder
+from django.utils.safestring import mark_safe
 
 register = template.Library()
 
@@ -62,3 +66,17 @@ def intdiv(value, arg):
         return int(value) // arg
     except (ValueError, TypeError):
         return 0
+
+_JS_ESCAPES = {ord('<'): '\\u003C', ord('>'): '\\u003E', ord('&'): '\\u0026'}
+
+
+@register.filter
+def tojs(value):
+    """Valeur Python -> littéral JavaScript sûr dans un <script>.
+
+    Remplace « |safe » sur des listes Python : le rendu Python d'une liste
+    n'est du JS valide que par hasard, et une chaîne contenant « </script> »
+    fermerait la balise. Les caractères < > & sont échappés comme le fait
+    json_script de Django.
+    """
+    return mark_safe(json.dumps(value, cls=DjangoJSONEncoder).translate(_JS_ESCAPES))
